@@ -1,0 +1,87 @@
+# Columba specification
+
+## Identity
+
+| Item | Value |
+| --- | --- |
+| App name | Columba |
+| Repository | `sirius-os-document-viewer` |
+| App ID | `org.siriusos.Columba` |
+| Binary/package | `columba` |
+| Runtime | Rust 2024, GTK 4, libadwaita |
+| Initial document format | PDF |
+| Initial PDF backend | `poppler-utils` (`pdfinfo`, `pdftoppm`) |
+
+Columba is a viewer. It does not edit, annotate, sign, convert, or sync files.
+
+## Milestone 1: PDF viewer
+
+### Open
+
+- Start with an optional PDF path passed on the command line.
+- **Open** button and `Ctrl+O` use a GTK file dialog filtered to PDFs.
+- A missing, unreadable, or malformed PDF produces a clear error without
+  crashing or leaving a half-rendered page.
+- If `pdfinfo` or `pdftoppm` is unavailable, explain that `poppler-utils` is
+  required.
+
+### Display
+
+- Show one page at a time in a centered, scrollable view.
+- Fit the page to the available width by default.
+- Keep a page indicator such as `1 / 12`.
+- Show a loading state while a page is being rendered.
+- Render pages asynchronously so the window remains responsive.
+
+### Navigation
+
+- Previous and next page buttons.
+- A page-number entry that accepts a valid page in the document.
+- `PageUp` / `PageDown`, `Home` / `End` as expected.
+- Zoom in, zoom out, and reset-to-fit controls.
+- `Ctrl+Plus`, `Ctrl+Minus`, and `Ctrl+0` for the same zoom actions.
+- Use a reasonable zoom range and keep the current page centered where possible.
+
+### Window and state
+
+- Window title: `<filename> — Columba` when a document is open.
+- Empty state explains that a PDF can be opened.
+- Only one document is open per window for milestone 1.
+- Keep document state separate from rendering processes and temporary files.
+- Clean up rendered temporary files on exit where practical.
+
+### Tests
+
+Tests cover at least:
+
+- parsing the page count from `pdfinfo` output
+- page-number bounds and display formatting
+- zoom-step clamping
+- missing/invalid input error paths that do not require a display
+
+A small generated or fixture PDF may be used in tests if it is kept small and
+deterministic. UI behavior must still be checked manually with a real PDF.
+
+## Non-goals for milestone 1
+
+- EPUB, Office/OpenDocument, Markdown, plain text, or image documents
+- continuous scrolling or page thumbnails
+- tabs or multiple documents in one window
+- search, text selection/copy, links, forms, annotations, signing, OCR
+- printing
+- editing or saving
+- network access, cloud accounts, telemetry, or plugins
+- AppImage packaging
+
+## Later milestones
+
+After the PDF viewer is reliable:
+
+1. Image viewing (PNG/JPEG/WebP) if it belongs in Columba rather than Auriga.
+2. EPUB and/or OpenDocument/Office viewing, using a documented conversion
+   boundary rather than ad-hoc parsing.
+3. Search, printing, page thumbnails, and continuous reading.
+4. AppImage and Gearlever releases under the same naming pattern as the other
+   Sirius apps.
+
+Any later format must be added to this spec before it is implemented.
