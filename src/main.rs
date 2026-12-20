@@ -426,7 +426,16 @@ fn build_ui(application: &adw::Application) {
     about_button.add_css_class("flat");
     let copy_page_button = gtk::Button::with_label("Copy Page Text");
     copy_page_button.add_css_class("flat");
+    let rotate_page_right_button = gtk::Button::with_label("Rotate Page Right");
+    rotate_page_right_button.add_css_class("flat");
+    let rotate_page_left_button = gtk::Button::with_label("Rotate Page Left");
+    rotate_page_left_button.add_css_class("flat");
+    let rotate_all_button = gtk::Button::with_label("Rotate All Pages Right");
+    rotate_all_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
+    menu_box.append(&rotate_page_right_button);
+    menu_box.append(&rotate_page_left_button);
+    menu_box.append(&rotate_all_button);
     let recent_button = gtk::Button::with_label("Recent Documents");
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
@@ -657,6 +666,30 @@ fn build_ui(application: &adw::Application) {
         copy_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.copy_page_text();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let rotate_popover = menu_popover.clone();
+    rotate_page_right_button.connect_clicked(move |_| {
+        rotate_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.rotate_active_page(90, false);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let rotate_popover = menu_popover.clone();
+    rotate_page_left_button.connect_clicked(move |_| {
+        rotate_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.rotate_active_page(-90, false);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let rotate_popover = menu_popover.clone();
+    rotate_all_button.connect_clicked(move |_| {
+        rotate_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.rotate_active_page(90, true);
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -1940,6 +1973,45 @@ impl Viewer {
         if self.set_clipboard_text(&text) {
             self.status.set_text("Copied page text");
         }
+    }
+
+    fn rotate_active_page(self: &Rc<Self>, delta: i32, all_pages: bool) {
+        let (path, page_index) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (document.path.clone(), document.current_page.get())
+        };
+        let target = if all_pages { None } else { Some(page_index) };
+        match pdf::rotate_pages(&path, target, delta) {
+            Ok(()) => {
+                self.status.set_text(if all_pages {
+                    "Rotated all pages"
+                } else {
+                    "Rotated page"
+                });
+                self.reload_document(path, page_index);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not rotate page: {error}"));
+            }
+        }
+    }
+
+    fn reload_document(self: &Rc<Self>, path: PathBuf, page_index: usize) {
+        let index = self
+            .documents
+            .borrow()
+            .iter()
+            .position(|document| document.path == path);
+        if let Some(index) = index {
+            self.close_tab(index);
+        }
+        self.open_pdf(path);
+        self.goto_page(page_index);
     }
 
     fn copy_selected_text(self: &Rc<Self>) {

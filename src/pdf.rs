@@ -858,6 +858,59 @@ pub fn add_stamp_annotation(
     save_incremental_annotation(path, page_id, incremental, annotation_id)
 }
 
+pub fn rotate_pages(path: &Path, page_index: Option<usize>, delta: i32) -> Result<(), String> {
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for rotation: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("Incremental page rotation is not supported for encrypted PDFs".to_string());
+    }
+    let pages = incremental.get_prev_documents().get_pages();
+    let targets: Vec<ObjectId> = match page_index {
+        Some(index) => vec![
+            pages
+                .get(&((index + 1) as u32))
+                .copied()
+                .ok_or_else(|| format!("Page {} does not exist", index + 1))?,
+        ],
+        None => pages.values().copied().collect(),
+    };
+    for page_id in targets {
+        let current = incremental
+            .get_prev_documents()
+            .get_dictionary(page_id)
+            .ok()
+            .and_then(|page| inherited_object(incremental.get_prev_documents(), page, b"Rotate"))
+            .and_then(|object| object.as_i64().ok())
+            .unwrap_or(0);
+        let next = (current + i64::from(delta)).rem_euclid(360);
+        incremental
+            .opt_clone_object_to_new_document(page_id)
+            .map_err(|error| format!("Could not prepare page for rotation: {error}"))?;
+        let page = incremental
+            .new_document
+            .get_dictionary_mut(page_id)
+            .map_err(|error| format!("Could not prepare page: {error}"))?;
+        page.set("Rotate", next);
+    }
+
+    let temporary = path.with_file_name(format!(
+        ".{}.columba-rotation-{}.pdf",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = incremental.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save rotated PDF: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not replace PDF with rotated copy: {error}"));
+    }
+    Ok(())
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -1150,6 +1203,48 @@ mod tests {
         let annotations = loaded.get_page_annotations(first_page).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(annotations.len(), 2);
+    }
+
+    #[test]
+    fn rotates_pages_incrementally() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-rotation-test-{}.pdf",
+            std::process::id()
+        ));
+        document.save(&path).unwrap();
+
+        rotate_pages(&path, Some(0), 90).unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let first_page = loaded.page_iter().next().unwrap();
+        let rotation = loaded
+            .get_dictionary(first_page)
+            .unwrap()
+            .get(b"Rotate")
+            .unwrap()
+            .as_i64()
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(rotation, 90);
     }
 
     #[test]

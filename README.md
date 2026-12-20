@@ -21,6 +21,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Sticky-note annotations with a saved text composer and click-to-read note icons
 - Visible text-box annotations with wrapped text saved into the PDF
 - Typed signature annotations and text stamps saved into the PDF
+- Rotate the current page or all pages, saved incrementally to the PDF
 - Tabbed documents with switching and closing
 - Recent Documents window
 - Thumbnails and PDF outline sidebar
@@ -53,7 +54,8 @@ updates.
 
 ## Still planned
 
-- Forms, OCR, and page organization
+- Forms and OCR
+- Page deletion, reordering, extraction, merging, and splitting
 - EPUB, Office/OpenDocument, and other formats
 
 ## Documentation

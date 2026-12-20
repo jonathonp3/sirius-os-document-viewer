@@ -103,6 +103,13 @@ as Stamp annotations with a bordered rendered appearance. The Rust backend
 writes the annotation geometry and appearance data, including the selected text
 as markup annotation contents. Existing PDF objects are preserved.
 
+## Page organization
+
+The current page can be rotated left or right, and all pages can be rotated
+right. Rotation is saved with an incremental PDF update and the document is
+reloaded so rendering, text extraction, and selection overlays use the new
+orientation.
+
 ## Packaging
 
 CI builds and publishes `Columba-<version>.AppImage` with checksum and zsync
