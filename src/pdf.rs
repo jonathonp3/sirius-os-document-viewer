@@ -617,6 +617,118 @@ pub fn extract_notes(path: &Path) -> Vec<Vec<NoteAnnotation>> {
     result
 }
 
+fn escape_pdf_text(text: &str) -> String {
+    let mut escaped = String::new();
+    for character in text.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '(' => escaped.push_str("\\("),
+            ')' => escaped.push_str("\\)"),
+            character if character.is_ascii() => escaped.push(character),
+            _ => escaped.push('?'),
+        }
+    }
+    escaped
+}
+
+fn wrap_pdf_text(contents: &str, max_chars: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for raw_line in contents.lines() {
+        let mut line = String::new();
+        for word in raw_line.split_whitespace() {
+            if line.is_empty() {
+                line.push_str(word);
+            } else if line.chars().count() + 1 + word.chars().count() <= max_chars {
+                line.push(' ');
+                line.push_str(word);
+            } else {
+                lines.push(std::mem::take(&mut line));
+                line.push_str(word);
+            }
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+pub fn add_text_box_annotation(
+    path: &Path,
+    page_index: usize,
+    rect: [f64; 4],
+    contents: &str,
+    font_size: f32,
+) -> Result<(), String> {
+    if contents.trim().is_empty() {
+        return Err("Write some text first".to_string());
+    }
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for annotation: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("Incremental annotations are not supported for encrypted PDFs".to_string());
+    }
+    let page_id = incremental
+        .get_prev_documents()
+        .get_pages()
+        .get(&((page_index + 1) as u32))
+        .copied()
+        .ok_or_else(|| format!("Page {} does not exist", page_index + 1))?;
+
+    let width = rect[2] - rect[0];
+    let height = rect[3] - rect[1];
+    let mut appearance = format!(
+        "q\n1 1 1 rg\n0 0 {width} {height} re f\n0.4 0.4 0.4 RG\n0.8 w\n0 0 {width} {height} re S\n"
+    );
+    appearance.push_str(&format!("BT\n/F1 {font_size} Tf\n0 0 0 rg\n"));
+    let mut baseline = height - f64::from(font_size) - 4.0;
+    for line in wrap_pdf_text(contents, 44) {
+        if baseline < 4.0 {
+            break;
+        }
+        appearance.push_str(&format!(
+            "1 0 0 1 5 {baseline} Tm\n({}) Tj\n",
+            escape_pdf_text(&line)
+        ));
+        baseline -= f64::from(font_size) + 2.0;
+    }
+    appearance.push_str("ET\nQ\n");
+
+    let appearance_id = incremental.new_document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![0.into(), 0.into(), width.into(), height.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type1",
+                        "BaseFont" => "Helvetica",
+                    }
+                }
+            },
+        },
+        appearance.into_bytes(),
+    ));
+    let annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "FreeText",
+        "Rect" => vec![rect[0].into(), rect[1].into(), rect[2].into(), rect[3].into()],
+        "Contents" => Object::string_literal(contents),
+        "DA" => Object::string_literal(format!("/Helv {font_size} Tf 0 g")),
+        "F" => 4,
+        "P" => page_id,
+        "T" => Object::string_literal("Columba"),
+        "AP" => dictionary! { "N" => appearance_id },
+    };
+    let annotation_id = incremental.new_document.add_object(annotation);
+    save_incremental_annotation(path, page_id, incremental, annotation_id)
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -836,6 +948,42 @@ mod tests {
         assert_eq!(notes[0].len(), 1);
         assert_eq!(notes[0][0].contents, "Remember this");
         assert_eq!(notes[0][0].rect, [50.0, 60.0, 74.0, 84.0]);
+    }
+
+    #[test]
+    fn saves_text_box_annotation() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-text-box-test-{}.pdf",
+            std::process::id()
+        ));
+        document.save(&path).unwrap();
+
+        add_text_box_annotation(&path, 0, [20.0, 30.0, 240.0, 130.0], "Hello", 10.0).unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let first_page = loaded.page_iter().next().unwrap();
+        let annotations = loaded.get_page_annotations(first_page).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(annotations.len(), 1);
     }
 
     #[test]

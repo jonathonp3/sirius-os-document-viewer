@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
   <releases>
+    <release version="0.11.0" date="2026-12-20">
+      <description><p>Add visible text-box annotations. Click a page, enter wrapped text, and save it as a rendered FreeText annotation.</p></description>
+    </release>
     <release version="0.10.0" date="2026-12-20">
       <description><p>Add sticky-note annotations. Place a note on a page, enter its contents, and click the saved note icon to read it again.</p></description>
     </release>

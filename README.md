@@ -19,6 +19,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Highlight, underline, and strikeout annotations saved incrementally to the PDF
 - Freehand ink annotations drawn directly on pages and saved to the PDF
 - Sticky-note annotations with a saved text composer and click-to-read note icons
+- Visible text-box annotations with wrapped text saved into the PDF
 - Tabbed documents with switching and closing
 - Recent Documents window
 - Thumbnails and PDF outline sidebar
@@ -51,7 +52,6 @@ updates.
 
 ## Still planned
 
-- Text-box annotations
 - Signatures and stamps
 - Forms, OCR, and page organization
 - EPUB, Office/OpenDocument, and other formats

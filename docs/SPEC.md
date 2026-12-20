@@ -96,9 +96,10 @@ mode and saved as an Ink annotation with its stroke list and appearance
 stream. Sticky notes are placed by clicking a page, composed in a text window,
 and saved as Text annotations with their contents and a rendered note icon.
 Existing notes and their contents are read back for click-to-view in Columba.
-The Rust backend writes the annotation geometry and appearance data, including
-the selected text as markup annotation contents. Existing PDF objects are
-preserved.
+Text boxes are placed by clicking a page and saved as FreeText annotations with
+wrapped text rendered in their appearance stream. The Rust backend writes the
+annotation geometry and appearance data, including the selected text as markup
+annotation contents. Existing PDF objects are preserved.
 
 ## Packaging
 
