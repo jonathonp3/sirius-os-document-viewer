@@ -7,6 +7,22 @@ pub struct PdfInfo {
     pub aspect: f64,
 }
 
+#[derive(Clone, Debug)]
+pub struct TextWord {
+    pub text: String,
+    pub line: usize,
+    pub x_min: f64,
+    pub y_min: f64,
+    pub x_max: f64,
+    pub y_max: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TextLayout {
+    pub pages: Vec<Vec<TextWord>>,
+    pub page_sizes: Vec<(f64, f64)>,
+}
+
 pub fn inspect(path: &Path) -> Result<PdfInfo, String> {
     let output = Command::new("pdfinfo")
         .arg(path)
@@ -75,6 +91,91 @@ pub fn extract_page_texts(path: &Path) -> Vec<String> {
     }
     let text = String::from_utf8_lossy(&output.stdout);
     text.split('\u{0c}').map(ToString::to_string).collect()
+}
+
+pub fn extract_text_layout(path: &Path) -> TextLayout {
+    let Ok(output) = Command::new("pdftotext")
+        .args(["-bbox-layout"])
+        .arg(path)
+        .arg("-")
+        .output()
+    else {
+        return TextLayout::default();
+    };
+    if !output.status.success() {
+        return TextLayout::default();
+    }
+    parse_text_layout_xml(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_text_layout_xml(text: &str) -> TextLayout {
+    let mut layout = TextLayout::default();
+    let mut page_index = None;
+    let mut line_index = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("<page ") {
+            let width = parse_xml_number(line, "width").unwrap_or(612.0);
+            let height = parse_xml_number(line, "height").unwrap_or(792.0);
+            layout.page_sizes.push((width, height));
+            layout.pages.push(Vec::new());
+            page_index = Some(layout.pages.len() - 1);
+            line_index = 0;
+            continue;
+        }
+        if line.starts_with("</page") {
+            page_index = None;
+            continue;
+        }
+        let Some(index) = page_index else {
+            continue;
+        };
+        if line.starts_with("<line ") {
+            line_index += 1;
+            continue;
+        }
+        if !line.starts_with("<word ") {
+            continue;
+        }
+        let Some(x_min) = parse_xml_number(line, "xMin") else {
+            continue;
+        };
+        let Some(y_min) = parse_xml_number(line, "yMin") else {
+            continue;
+        };
+        let Some(x_max) = parse_xml_number(line, "xMax") else {
+            continue;
+        };
+        let Some(y_max) = parse_xml_number(line, "yMax") else {
+            continue;
+        };
+        let Some(text_start) = line.find('>') else {
+            continue;
+        };
+        let Some(text_end) = line.rfind("</word>") else {
+            continue;
+        };
+        let word = decode_xml_text(&line[text_start + 1..text_end]);
+        if word.is_empty() {
+            continue;
+        }
+        layout.pages[index].push(TextWord {
+            text: word,
+            line: line_index,
+            x_min,
+            y_min,
+            x_max,
+            y_max,
+        });
+    }
+    layout
+}
+
+fn parse_xml_number(line: &str, name: &str) -> Option<f64> {
+    let needle = format!("{name}=\"");
+    let start = line.find(&needle)? + needle.len();
+    let end = line[start..].find('"')?;
+    line[start..start + end].parse().ok()
 }
 
 pub fn render_page(path: &Path, page: usize, directory: &Path) -> Result<PathBuf, String> {
@@ -245,5 +346,16 @@ mod tests {
         assert_eq!(entries[0].page, 1);
         assert_eq!(entries[0].depth, 0);
         assert_eq!(entries[1].depth, 1);
+    }
+
+    #[test]
+    fn parses_word_layout() {
+        let text = "<page width=\"612\" height=\"792\">\n<line xMin=\"1\" yMin=\"2\" xMax=\"3\" yMax=\"4\">\n<word xMin=\"10\" yMin=\"20\" xMax=\"30\" yMax=\"40\">Hello</word>\n<word xMin=\"35\" yMin=\"20\" xMax=\"65\" yMax=\"40\">PDF</word>\n</line>\n</page>\n";
+        let layout = parse_text_layout_xml(text);
+        assert_eq!(layout.pages.len(), 1);
+        assert_eq!(layout.pages[0].len(), 2);
+        assert_eq!(layout.pages[0][0].text, "Hello");
+        assert_eq!(layout.pages[0][1].line, 1);
+        assert_eq!(layout.page_sizes[0], (612.0, 792.0));
     }
 }

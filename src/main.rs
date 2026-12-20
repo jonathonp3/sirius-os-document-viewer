@@ -20,10 +20,100 @@ const PAGE_MARGIN: f64 = 18.0;
 const PAGE_GAP: f64 = 12.0;
 
 struct PageView {
+    overlay: gtk::Overlay,
     picture: gtk::Picture,
     thumbnail: gtk::Picture,
+    selection: Rc<PageSelection>,
     rendered: Cell<bool>,
     pending: Cell<bool>,
+}
+
+struct PageSelection {
+    area: gtk::DrawingArea,
+    words: Rc<Vec<pdf::TextWord>>,
+    page_width: f64,
+    page_height: f64,
+    anchor: Cell<Option<usize>>,
+    focus: Cell<Option<usize>>,
+    drag_start: Cell<(f64, f64)>,
+}
+
+impl PageSelection {
+    fn word_at(&self, x: f64, y: f64) -> Option<usize> {
+        let width = f64::from(self.area.width());
+        let height = f64::from(self.area.height());
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let page_x = x * self.page_width / width;
+        let page_y = y * self.page_height / height;
+        let mut best: Option<(usize, f64)> = None;
+        for (index, word) in self.words.iter().enumerate() {
+            let dx = if page_x < word.x_min {
+                word.x_min - page_x
+            } else if page_x > word.x_max {
+                page_x - word.x_max
+            } else {
+                0.0
+            };
+            let dy = if page_y < word.y_min {
+                word.y_min - page_y
+            } else if page_y > word.y_max {
+                page_y - word.y_max
+            } else {
+                0.0
+            };
+            let distance = dx * dx + dy * dy;
+            if best.is_none_or(|(_, best_distance)| distance < best_distance) {
+                best = Some((index, distance));
+            }
+        }
+        best.map(|(index, _)| index)
+    }
+
+    fn selected_range(&self) -> Option<(usize, usize)> {
+        let anchor = self.anchor.get()?;
+        let focus = self.focus.get()?;
+        Some((anchor.min(focus), anchor.max(focus)))
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selected_range()?;
+        let mut result = String::new();
+        let mut last_line = None;
+        for word in self.words.iter().skip(start).take(end - start + 1) {
+            if let Some(line) = last_line {
+                if line == word.line {
+                    result.push(' ');
+                } else {
+                    result.push('\n');
+                }
+            }
+            result.push_str(&word.text);
+            last_line = Some(word.line);
+        }
+        (!result.is_empty()).then_some(result)
+    }
+
+    fn draw(&self, cr: &gtk::cairo::Context, width: i32, height: i32) {
+        let Some((start, end)) = self.selected_range() else {
+            return;
+        };
+        let scale_x = f64::from(width) / self.page_width;
+        let scale_y = f64::from(height) / self.page_height;
+        let _ = cr.save();
+        cr.set_source_rgba(0.24, 0.52, 0.95, 0.32);
+        for word in self.words.iter().skip(start).take(end - start + 1) {
+            cr.rectangle(
+                word.x_min * scale_x,
+                word.y_min * scale_y,
+                (word.x_max - word.x_min) * scale_x,
+                (word.y_max - word.y_min) * scale_y,
+            );
+            let _ = cr.fill();
+        }
+        let _ = cr.restore();
+    }
 }
 
 struct Document {
@@ -159,6 +249,9 @@ fn build_ui(application: &adw::Application) {
     settings_button.add_css_class("flat");
     let about_button = gtk::Button::with_label("About Columba");
     about_button.add_css_class("flat");
+    let copy_page_button = gtk::Button::with_label("Copy Page Text");
+    copy_page_button.add_css_class("flat");
+    menu_box.append(&copy_page_button);
     menu_box.append(&settings_button);
     menu_box.append(&about_button);
     let menu_popover = gtk::Popover::new();
@@ -305,6 +398,14 @@ fn build_ui(application: &adw::Application) {
             && let Some(row) = row
         {
             viewer.goto_outline_index(row.index().max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let copy_popover = menu_popover.clone();
+    copy_page_button.connect_clicked(move |_| {
+        copy_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.copy_page_text();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -456,6 +557,14 @@ fn build_ui(application: &adw::Application) {
                 viewer.print_current();
                 glib::Propagation::Stop
             }
+            gtk::gdk::Key::c | gtk::gdk::Key::C => {
+                if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                    viewer.copy_page_text();
+                } else {
+                    viewer.copy_selected_text();
+                }
+                glib::Propagation::Stop
+            }
             gtk::gdk::Key::comma => {
                 viewer.show_settings();
                 glib::Propagation::Stop
@@ -594,11 +703,12 @@ impl Viewer {
         }
         let page_texts = pdf::extract_page_texts(&path);
         let outline = pdf::extract_outline(&path);
+        let text_layout = pdf::extract_text_layout(&path);
         let target_width = self.page_target_width();
         let page_height = ((target_width as f64) * info.aspect).round().max(120.0) as i32;
         let thumbnail_height = (160.0 * info.aspect).round().max(60.0) as i32;
         let mut pages = Vec::with_capacity(info.pages);
-        for _ in 0..info.pages {
+        for index in 0..info.pages {
             let picture = gtk::Picture::new();
             picture.set_can_shrink(true);
             picture.set_content_fit(gtk::ContentFit::Contain);
@@ -611,9 +721,66 @@ impl Viewer {
             thumbnail.set_size_request(160, thumbnail_height);
             thumbnail.set_halign(gtk::Align::Center);
             thumbnail.add_css_class("thumbnail");
+            let words = Rc::new(text_layout.pages.get(index).cloned().unwrap_or_default());
+            let page_size = text_layout
+                .page_sizes
+                .get(index)
+                .copied()
+                .unwrap_or((612.0, 612.0 * info.aspect));
+            let selection_area = gtk::DrawingArea::new();
+            selection_area.set_size_request(target_width as i32, page_height);
+            selection_area.set_hexpand(true);
+            selection_area.set_vexpand(true);
+            selection_area.add_css_class("text-layer");
+            let selection = Rc::new(PageSelection {
+                area: selection_area.clone(),
+                words,
+                page_width: page_size.0,
+                page_height: page_size.1,
+                anchor: Cell::new(None),
+                focus: Cell::new(None),
+                drag_start: Cell::new((0.0, 0.0)),
+            });
+            let weak_selection = Rc::downgrade(&selection);
+            selection_area.set_draw_func(move |_, cr, width, height| {
+                if let Some(selection) = weak_selection.upgrade() {
+                    selection.draw(cr, width, height);
+                }
+            });
+            let gesture = gtk::GestureDrag::new();
+            gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
+            let weak_selection = Rc::downgrade(&selection);
+            gesture.connect_drag_begin(move |_, x, y| {
+                if let Some(selection) = weak_selection.upgrade() {
+                    selection.drag_start.set((x, y));
+                    selection.anchor.set(None);
+                    selection.focus.set(None);
+                    if let Some(word) = selection.word_at(x, y) {
+                        selection.anchor.set(Some(word));
+                        selection.focus.set(Some(word));
+                    }
+                    selection.area.queue_draw();
+                }
+            });
+            let weak_selection = Rc::downgrade(&selection);
+            gesture.connect_drag_update(move |_, offset_x, offset_y| {
+                if let Some(selection) = weak_selection.upgrade() {
+                    let (start_x, start_y) = selection.drag_start.get();
+                    if let Some(word) = selection.word_at(start_x + offset_x, start_y + offset_y) {
+                        selection.focus.set(Some(word));
+                        selection.area.queue_draw();
+                    }
+                }
+            });
+            selection_area.add_controller(gesture);
+            let overlay = gtk::Overlay::new();
+            overlay.set_child(Some(&picture));
+            overlay.add_overlay(&selection_area);
             pages.push(PageView {
+                overlay,
                 picture,
                 thumbnail,
+                selection,
                 rendered: Cell::new(false),
                 pending: Cell::new(false),
             });
@@ -627,7 +794,7 @@ impl Viewer {
             self.pages_box.remove(&child);
         }
         for page in &pages {
-            self.pages_box.append(&page.picture);
+            self.pages_box.append(&page.overlay);
         }
         while let Some(child) = self.thumbnails_list.first_child() {
             self.thumbnails_list.remove(&child);
@@ -1093,6 +1260,9 @@ impl Viewer {
             let page_height = document.page_height();
             for page in &document.pages {
                 page.picture.set_size_request(width as i32, page_height);
+                page.selection
+                    .area
+                    .set_size_request(width as i32, page_height);
             }
             page_height
         };
@@ -1158,6 +1328,56 @@ impl Viewer {
             self.status.set_text(&format!("Match on page {}", page + 1));
         } else {
             self.status.set_text("No matches in this document");
+        }
+    }
+
+    fn set_clipboard_text(&self, text: &str) -> bool {
+        let Some(display) = gtk::gdk::Display::default() else {
+            self.status.set_text("No display clipboard available");
+            return false;
+        };
+        display.clipboard().set_text(text);
+        true
+    }
+
+    fn copy_page_text(self: &Rc<Self>) {
+        let text = {
+            let document = self.document.borrow();
+            let Some(document) = document.as_ref() else {
+                return;
+            };
+            document
+                .page_texts
+                .get(document.current_page.get())
+                .cloned()
+                .unwrap_or_default()
+        };
+        if text.trim().is_empty() {
+            self.status.set_text("This page has no extractable text");
+            return;
+        }
+        if self.set_clipboard_text(&text) {
+            self.status.set_text("Copied page text");
+        }
+    }
+
+    fn copy_selected_text(self: &Rc<Self>) {
+        let text = {
+            let document = self.document.borrow();
+            let Some(document) = document.as_ref() else {
+                return;
+            };
+            document
+                .pages
+                .get(document.current_page.get())
+                .and_then(|page| page.selection.selected_text())
+        };
+        let Some(text) = text else {
+            self.status.set_text("Select text on the page first");
+            return;
+        };
+        if self.set_clipboard_text(&text) {
+            self.status.set_text("Copied selected text");
         }
     }
 

@@ -66,10 +66,16 @@ deterministic. UI behavior must still be checked manually with a real PDF.
 
 - EPUB, Office/OpenDocument, Markdown, plain text, or image documents
 - tabs or multiple documents in one window
-- text selection/copy, links, forms, annotations, signing, OCR
+- links, forms, annotations, signing, OCR
 - editing or saving
 - network access, cloud accounts, telemetry, or plugins
 - AppImage packaging
+
+## Text selection
+
+Text selection uses Poppler word bounding boxes over the rendered page.
+Selected text can be copied with Ctrl+C; Ctrl+Shift+C or the menu copies the
+whole current page text.
 
 ## Sidebar, settings, and print support
 
