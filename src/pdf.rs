@@ -911,6 +911,43 @@ pub fn rotate_pages(path: &Path, page_index: Option<usize>, delta: i32) -> Resul
     Ok(())
 }
 
+pub fn delete_page(path: &Path, page_index: usize) -> Result<(), String> {
+    let mut document = LopdfDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for page deletion: {error}"))?;
+    if document.is_encrypted() {
+        return Err("Page deletion is not supported for encrypted PDFs".to_string());
+    }
+    if document.get_pages().len() <= 1 {
+        return Err("A PDF must keep at least one page".to_string());
+    }
+    let page_number = (page_index + 1) as u32;
+    if !document.get_pages().contains_key(&page_number) {
+        return Err(format!("Page {} does not exist", page_index + 1));
+    }
+    document.delete_pages(&[page_number]);
+    document.prune_objects();
+    document.renumber_objects();
+
+    let temporary = path.with_file_name(format!(
+        ".{}.columba-delete-page-{}.pdf",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = document.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save PDF after page deletion: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!(
+            "Could not replace PDF after page deletion: {error}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -1245,6 +1282,45 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(rotation, 90);
+    }
+
+    #[test]
+    fn deletes_page_and_updates_page_tree() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let first = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        let second = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![first.into(), second.into()],
+                "Count" => 2,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-delete-page-test-{}.pdf",
+            std::process::id()
+        ));
+        document.save(&path).unwrap();
+
+        delete_page(&path, 0).unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let pages = loaded.get_pages();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(pages.len(), 1);
     }
 
     #[test]

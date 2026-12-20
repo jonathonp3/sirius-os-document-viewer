@@ -108,7 +108,9 @@ as markup annotation contents. Existing PDF objects are preserved.
 The current page can be rotated left or right, and all pages can be rotated
 right. Rotation is saved with an incremental PDF update and the document is
 reloaded so rendering, text extraction, and selection overlays use the new
-orientation.
+orientation. The current page can be deleted after confirmation; page-tree
+references and unreferenced objects are cleaned up before the document
+reloads.
 
 ## Packaging
 

@@ -432,10 +432,13 @@ fn build_ui(application: &adw::Application) {
     rotate_page_left_button.add_css_class("flat");
     let rotate_all_button = gtk::Button::with_label("Rotate All Pages Right");
     rotate_all_button.add_css_class("flat");
+    let delete_page_button = gtk::Button::with_label("Delete Current Page");
+    delete_page_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
     menu_box.append(&rotate_page_right_button);
     menu_box.append(&rotate_page_left_button);
     menu_box.append(&rotate_all_button);
+    menu_box.append(&delete_page_button);
     let recent_button = gtk::Button::with_label("Recent Documents");
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
@@ -690,6 +693,14 @@ fn build_ui(application: &adw::Application) {
         rotate_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.rotate_active_page(90, true);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let delete_popover = menu_popover.clone();
+    delete_page_button.connect_clicked(move |_| {
+        delete_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.confirm_delete_page();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -2012,6 +2023,65 @@ impl Viewer {
         }
         self.open_pdf(path);
         self.goto_page(page_index);
+    }
+
+    fn confirm_delete_page(self: &Rc<Self>) {
+        let (page_index, page_count) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (document.current_page.get(), document.page_count)
+        };
+        if page_count <= 1 {
+            self.status.set_text("A PDF must keep at least one page");
+            return;
+        }
+        let dialog = adw::MessageDialog::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .heading("Delete this page?")
+            .body(format!(
+                "Page {} will be removed from the PDF.",
+                page_index + 1
+            ))
+            .build();
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("delete", "Delete Page");
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        dialog.present();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let response = dialog.choose_future().await;
+            if response.as_str() == "delete"
+                && let Some(viewer) = weak.upgrade()
+            {
+                viewer.delete_current_page(page_index);
+            }
+        });
+    }
+
+    fn delete_current_page(self: &Rc<Self>, page_index: usize) {
+        let path = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                return;
+            };
+            document.path.clone()
+        };
+        match pdf::delete_page(&path, page_index) {
+            Ok(()) => {
+                self.status.set_text("Deleted page");
+                self.reload_document(path, page_index);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not delete page: {error}"));
+            }
+        }
     }
 
     fn copy_selected_text(self: &Rc<Self>) {

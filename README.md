@@ -22,6 +22,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Visible text-box annotations with wrapped text saved into the PDF
 - Typed signature annotations and text stamps saved into the PDF
 - Rotate the current page or all pages, saved incrementally to the PDF
+- Delete the current page with confirmation
 - Tabbed documents with switching and closing
 - Recent Documents window
 - Thumbnails and PDF outline sidebar
@@ -55,7 +56,7 @@ updates.
 ## Still planned
 
 - Forms and OCR
-- Page deletion, reordering, extraction, merging, and splitting
+- Page reordering, extraction, merging, and splitting
 - EPUB, Office/OpenDocument, and other formats
 
 ## Documentation
