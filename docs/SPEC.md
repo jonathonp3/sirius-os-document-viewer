@@ -124,6 +124,12 @@ The current page can be OCRed offline with bundled Rust OCR models. Recognized
 text is written as an invisible text layer so the page becomes searchable and
 selectable while retaining its scanned appearance.
 
+## Other document formats
+
+EPUB, DOCX, ODT, PPTX, and RTF files are converted to cached PDFs with the
+pure-Rust `ebook-rs` engine and opened in the normal viewer. Their source
+documents are not modified by the conversion.
+
 ## Packaging
 
 CI builds and publishes `Columba-<version>.AppImage` with checksum and zsync

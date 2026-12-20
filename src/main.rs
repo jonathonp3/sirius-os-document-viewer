@@ -1,3 +1,4 @@
+mod documents;
 mod ocr;
 mod pdf;
 mod settings;
@@ -1063,7 +1064,7 @@ fn build_ui(application: &adw::Application) {
         let Some(viewer) = weak.upgrade() else {
             return false;
         };
-        viewer.open_pdf(path);
+        viewer.open_document(path);
         true
     });
     window.add_controller(drop_target);
@@ -1079,7 +1080,7 @@ fn build_ui(application: &adw::Application) {
     });
 
     if let Some(path) = initial_path() {
-        viewer.open_pdf(path);
+        viewer.open_document(path);
     }
     window.present();
     let weak = Rc::downgrade(&viewer);
@@ -1142,8 +1143,10 @@ impl Viewer {
             dialog.set_initial_folder(Some(&initial));
         }
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("PDF documents"));
-        filter.add_suffix("pdf");
+        filter.set_name(Some("Documents"));
+        for extension in documents::SUPPORTED_EXTENSIONS {
+            filter.add_suffix(extension);
+        }
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         dialog.set_filters(Some(&filters));
@@ -1154,9 +1157,37 @@ impl Viewer {
                 && let Some(path) = file.path()
                 && let Some(viewer) = weak.upgrade()
             {
-                viewer.open_pdf(path);
+                viewer.open_document(path);
             }
         });
+    }
+
+    fn open_document(self: &Rc<Self>, path: PathBuf) {
+        if documents::is_pdf(&path) {
+            self.open_pdf(path);
+            return;
+        }
+        if !documents::is_supported(&path) {
+            self.status.set_text(&format!(
+                "Unsupported document type: {}",
+                self.title_for(&path)
+            ));
+            return;
+        }
+        self.status
+            .set_text(&format!("Converting {}…", self.title_for(&path)));
+        let cache = glib::user_cache_dir().join("columba-converted");
+        match documents::convert_to_pdf(&path, &cache) {
+            Ok(pdf) => {
+                self.open_pdf(pdf);
+                self.record_recent(&path);
+                self.status.set_text("Opened converted document");
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not open document: {error}"));
+            }
+        }
     }
 
     fn open_pdf(self: &Rc<Self>, path: PathBuf) {
@@ -1585,6 +1616,9 @@ impl Viewer {
     }
 
     fn record_recent(&self, path: &Path) {
+        if path.starts_with(glib::user_cache_dir()) {
+            return;
+        }
         let key = path.to_string_lossy().to_string();
         let mut settings = self.settings.borrow_mut();
         settings.recent_documents.retain(|recent| recent != &key);
@@ -3199,7 +3233,7 @@ impl Viewer {
                 open_button.connect_clicked(move |_| {
                     if let Some(viewer) = weak.upgrade() {
                         window_clone.close();
-                        viewer.open_pdf(path_clone.clone());
+                        viewer.open_document(path_clone.clone());
                     }
                 });
                 row.add_suffix(&open_button);

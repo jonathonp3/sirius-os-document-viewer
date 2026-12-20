@@ -4,12 +4,13 @@ Columba is the native document viewer for Sirius OS. It belongs to the same
 constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 (photos), and Pictor (video).
 
-**Status:** packaged tabbed PDF reader with text selection, recent documents, sidebar, settings, printing, and Gearlever-ready AppImage releases.
+**Status:** packaged tabbed document viewer with PDF, EPUB, Office/OpenDocument, annotation, OCR, page-organization, recent-document, sidebar, settings, printing, and Gearlever-ready AppImage support.
 
 ## Implemented so far
 
 - Native GTK4 + libadwaita app named **Columba**
-- Open a PDF from Files, a command-line path, the Open dialog, or drag-and-drop from Vela
+- Open a PDF, EPUB, DOCX, ODT, PPTX, or RTF from Files, a command-line path, the Open dialog, or drag-and-drop from Vela
+- Convert EPUB and Office/OpenDocument files to cached PDFs for the normal viewer
 - Open dialog remembers the last used directory
 - Continuous vertical page view with lazy page rendering
 - Previous / next page navigation and page-number entry
@@ -62,7 +63,7 @@ updates.
 ## Still planned
 
 - Additional OCR languages
-- EPUB, Office/OpenDocument, and other formats
+- Spreadsheets and more document formats
 
 ## Documentation
 
