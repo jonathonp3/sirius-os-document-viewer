@@ -27,11 +27,11 @@ Columba is a viewer. It does not edit, annotate, sign, convert, or sync files.
 
 ### Display
 
-- Show one page at a time in a centered, scrollable view.
+- Show pages continuously in a centered, scrollable vertical view.
 - Fit the page to the available width by default.
 - Keep a page indicator such as `1 / 12`.
 - Show a loading state while a page is being rendered.
-- Render pages asynchronously so the window remains responsive.
+- Render visible pages asynchronously and lazily so the window remains responsive.
 
 ### Navigation
 
@@ -65,9 +65,9 @@ deterministic. UI behavior must still be checked manually with a real PDF.
 ## Non-goals for milestone 1
 
 - EPUB, Office/OpenDocument, Markdown, plain text, or image documents
-- continuous scrolling or page thumbnails
+- page thumbnails or PDF outline navigation
 - tabs or multiple documents in one window
-- search, text selection/copy, links, forms, annotations, signing, OCR
+- text selection/copy, links, forms, annotations, signing, OCR
 - printing
 - editing or saving
 - network access, cloud accounts, telemetry, or plugins

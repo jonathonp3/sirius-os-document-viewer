@@ -4,32 +4,34 @@ Columba is the native document viewer for Sirius OS. It belongs to the same
 constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 (photos), and Pictor (video).
 
-**Status:** initial setup. App code has not been started yet.
+**Status:** initial continuous-scroll PDF reader implemented.
 
-## First milestone
+## Implemented so far
 
-- Native GTK4 + libadwaita desktop app named **Columba**
-- Open a PDF from Files, a command-line path, or the Open dialog
-- Single-page PDF rendering with an internal page viewer
+- Native GTK4 + libadwaita app named **Columba**
+- Open a PDF from Files, a command-line path, the Open dialog, or drag-and-drop from Vela
+- Continuous vertical page view with lazy page rendering
 - Previous / next page navigation and page-number entry
-- Zoom in / out / reset and fit-to-width
-- Keyboard navigation and opening
-- Clear errors for missing files, invalid PDFs, and missing Poppler tools
-- Automated tests for the non-UI logic
+- Zoom in / out and fit-to-width
+- Search across document text, jumping to matching pages
+- Fullscreen with F11 / Escape
+- Remembers the last read page per document
+- Clear errors for missing files, unsupported encrypted PDFs, and missing Poppler tools
+- Unit tests for the PDF metadata parser
 
-PDF rendering uses the `pdfinfo` and `pdftoppm` utilities from
-`poppler-utils` for this first milestone. That keeps the initial viewer small
-and avoids adding a second PDF parser to the app.
+PDF rendering uses `pdfinfo`, `pdftoppm`, and `pdftotext` from `poppler-utils`.
+That keeps the initial viewer small and avoids adding a second PDF parser to the
+app.
 
-## Not in the first milestone
+## Still planned
 
-- Editing, annotation, signing, OCR, or form filling
-- EPUB, Office/OpenDocument, Markdown, or image viewing
-- Continuous scrolling, tabs, search, or printing
-- Cloud sync, plugins, or network access
-- AppImage packaging
-
-Those can be added after the PDF viewer is reliable.
+- Thumbnails and PDF outline sidebar
+- Text selection and per-page text copy
+- Printing
+- Tabbed documents and recent-document UI
+- EPUB, Office/OpenDocument, and other formats
+- Annotations, forms, signing, OCR, and page organization
+- AppImage and Gearlever packaging
 
 ## Documentation
 
