@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hayro::hayro_interpret::InterpreterSettings;
@@ -8,6 +9,7 @@ use lopdf::{
     Document as LopdfDocument, IncrementalDocument, Object, ObjectId, Stream, decode_text_string,
     dictionary,
 };
+use pdfer_forms::{FieldInput, PageSelection, PdfReaderCompat, PdfWriterCompat};
 use stet_graphics::text::{text_lines, text_runs};
 use stet_pdf_reader::{LayerSet, PdfDocument, TextExtraction};
 
@@ -615,6 +617,56 @@ pub fn extract_notes(path: &Path) -> Vec<Vec<NoteAnnotation>> {
         }
     }
     result
+}
+
+#[derive(Clone, Debug)]
+pub struct TextFormField {
+    pub name: String,
+    pub value: String,
+}
+
+pub fn read_text_form_fields(path: &Path) -> Result<Vec<TextFormField>, String> {
+    let reader = PdfReaderCompat::load(path)
+        .map_err(|error| format!("Could not read form fields: {error}"))?;
+    let fields = reader
+        .get_form_text_fields(true)
+        .map_err(|error| format!("Could not inspect form fields: {error}"))?;
+    Ok(fields
+        .into_iter()
+        .map(|(name, value)| TextFormField {
+            name,
+            value: value.unwrap_or_default(),
+        })
+        .collect())
+}
+
+pub fn fill_text_form_fields(path: &Path, values: &[(String, String)]) -> Result<(), String> {
+    let reader = PdfReaderCompat::load(path)
+        .map_err(|error| format!("Could not read form fields: {error}"))?;
+    let mut writer = PdfWriterCompat::from_reader(&reader);
+    let updates: BTreeMap<String, FieldInput> = values
+        .iter()
+        .map(|(name, value)| (name.clone(), FieldInput::from(value.as_str())))
+        .collect();
+    writer
+        .update_page_form_field_values(PageSelection::All, &updates, 0, Some(false), false)
+        .map_err(|error| format!("Could not fill form fields: {error}"))?;
+    let temporary = path.with_file_name(format!(
+        ".{}.columba-form-{}.pdf",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = writer.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save filled form: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not replace PDF with filled form: {error}"));
+    }
+    Ok(())
 }
 
 fn escape_pdf_text(text: &str) -> String {
@@ -1277,6 +1329,48 @@ mod tests {
         document.save(path).unwrap();
     }
 
+    fn write_test_form_pdf(path: &Path) {
+        let mut document = LopdfDocument::with_version("1.7");
+        let pages_id = document.new_object_id();
+        let page_id = document.new_object_id();
+        let field_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "FT" => "Tx",
+            "T" => Object::string_literal("name"),
+            "Rect" => vec![0.into(), 0.into(), 200.into(), 30.into()],
+            "P" => page_id,
+            "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+        });
+        document.objects.insert(
+            page_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                "Annots" => vec![Object::Reference(field_id)],
+            }),
+        );
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let acroform_id = document.add_object(dictionary! {
+            "Fields" => vec![Object::Reference(field_id)],
+        });
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "AcroForm" => Object::Reference(acroform_id),
+        });
+        document.trailer.set("Root", catalog);
+        document.save(path).unwrap();
+    }
+
     #[test]
     fn reads_page_count_and_aspect_ratio_from_lopdf() {
         let mut document = LopdfDocument::with_version("1.4");
@@ -1722,6 +1816,20 @@ mod tests {
         let _ = std::fs::remove_dir(&directory);
         assert_eq!(first.get_pages().len(), 2);
         assert_eq!(second.get_pages().len(), 1);
+    }
+
+    #[test]
+    fn reads_and_fills_text_form_fields() {
+        let path =
+            std::env::temp_dir().join(format!("columba-pdf-form-test-{}.pdf", std::process::id()));
+        write_test_form_pdf(&path);
+        let fields = read_text_form_fields(&path).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "name");
+        fill_text_form_fields(&path, &[("name".to_string(), "Ada Lovelace".to_string())]).unwrap();
+        let fields = read_text_form_fields(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(fields[0].value, "Ada Lovelace");
     }
 
     #[test]

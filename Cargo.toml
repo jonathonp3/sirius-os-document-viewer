@@ -1,6 +1,6 @@
 [package]
 name = "columba"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 authors = ["Sirius OS contributors"]
 license = "MIT"
@@ -17,3 +17,4 @@ lopdf = "0.48"
 hayro = "0.10"
 stet-pdf-reader = "0.13"
 stet-graphics = "0.13"
+pdfer_forms = "0.3.4"

@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
   <releases>
+    <release version="0.18.0" date="2026-12-20">
+      <description><p>Add Fill Form Fields. List AcroForm text fields, edit their values, and save filled PDFs with regenerated field appearances.</p></description>
+    </release>
     <release version="0.17.0" date="2026-12-20">
       <description><p>Add Merge PDF to append another document's pages, and Split After Current Page to export the document as two PDFs.</p></description>
     </release>

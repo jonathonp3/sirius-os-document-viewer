@@ -444,6 +444,8 @@ fn build_ui(application: &adw::Application) {
     merge_button.add_css_class("flat");
     let split_button = gtk::Button::with_label("Split After Current Page…");
     split_button.add_css_class("flat");
+    let form_button = gtk::Button::with_label("Fill Form Fields…");
+    form_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
     menu_box.append(&rotate_page_right_button);
     menu_box.append(&rotate_page_left_button);
@@ -454,6 +456,7 @@ fn build_ui(application: &adw::Application) {
     menu_box.append(&extract_page_button);
     menu_box.append(&merge_button);
     menu_box.append(&split_button);
+    menu_box.append(&form_button);
     let recent_button = gtk::Button::with_label("Recent Documents");
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
@@ -756,6 +759,14 @@ fn build_ui(application: &adw::Application) {
         split_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.split_after_current_page();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let form_popover = menu_popover.clone();
+    form_button.connect_clicked(move |_| {
+        form_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.show_form_fields();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -2313,6 +2324,96 @@ impl Viewer {
                     .set_text(&format!("Could not split PDF: {error}")),
             }
         });
+    }
+
+    fn show_form_fields(self: &Rc<Self>) {
+        let (path, page_index) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (document.path.clone(), document.current_page.get())
+        };
+        let fields = match pdf::read_text_form_fields(&path) {
+            Ok(fields) => fields,
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not read form fields: {error}"));
+                return;
+            }
+        };
+        if fields.is_empty() {
+            self.status.set_text("No fillable text fields found");
+            return;
+        }
+        let window = adw::Window::builder()
+            .title("Fill Form Fields")
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(540)
+            .default_height(480)
+            .build();
+        let header = adw::HeaderBar::new();
+        let cancel = gtk::Button::with_label("Cancel");
+        let save = gtk::Button::with_label("Save Form");
+        save.add_css_class("suggested-action");
+        header.pack_start(&cancel);
+        header.pack_end(&save);
+        let page = adw::PreferencesPage::new();
+        let group = adw::PreferencesGroup::new();
+        group.set_title("Text fields");
+        let mut entries = Vec::new();
+        for field in fields {
+            let row = adw::ActionRow::new();
+            row.set_title(&field.name);
+            let entry = gtk::Entry::new();
+            entry.set_text(&field.value);
+            entry.set_width_chars(24);
+            row.add_suffix(&entry);
+            group.add(&row);
+            entries.push((field.name, entry));
+        }
+        page.add(&group);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&page));
+        window.set_content(Some(&toolbar));
+        window.present();
+
+        let weak = Rc::downgrade(self);
+        let window_clone = window.clone();
+        let path_clone = path.clone();
+        save.connect_clicked(move |_| {
+            let values: Vec<(String, String)> = entries
+                .iter()
+                .map(|(name, entry)| (name.clone(), entry.text().trim().to_string()))
+                .collect();
+            window_clone.close();
+            if let Some(viewer) = weak.upgrade() {
+                viewer.save_form_fields(path_clone.clone(), page_index, values);
+            }
+        });
+        let window_clone = window.clone();
+        cancel.connect_clicked(move |_| window_clone.close());
+    }
+
+    fn save_form_fields(
+        self: &Rc<Self>,
+        path: PathBuf,
+        page_index: usize,
+        values: Vec<(String, String)>,
+    ) {
+        match pdf::fill_text_form_fields(&path, &values) {
+            Ok(()) => {
+                self.reload_document(path, page_index);
+                self.status.set_text("Saved form fields");
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not save form fields: {error}"));
+            }
+        }
     }
 
     fn copy_selected_text(self: &Rc<Self>) {
