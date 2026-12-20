@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
   <releases>
+    <release version="0.8.0" date="2026-12-20">
+      <description><p>Add highlight, underline, and strikeout annotations for selected text and save them into the PDF with an incremental update.</p></description>
+    </release>
     <release version="0.7.0" date="2026-12-20">
       <description><p>Replace Poppler CLI tools with a pure-Rust PDF stack: hayro for page rendering, stet-pdf-reader for text and word-box extraction, and lopdf for structure and outlines.</p></description>
     </release>

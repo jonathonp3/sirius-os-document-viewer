@@ -16,6 +16,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Zoom in / out and fit-to-width
 - Search across document text, jumping to matching pages
 - Mouse text selection on pages and per-page text copy
+- Highlight, underline, and strikeout annotations saved incrementally to the PDF
 - Tabbed documents with switching and closing
 - Recent Documents window
 - Thumbnails and PDF outline sidebar
@@ -24,7 +25,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Fullscreen with F11 / Escape
 - Print via the GTK print dialog and Ctrl+P
 - Remembers the last read page per document
-- Clear errors for missing files, unsupported encrypted PDFs, and missing Poppler tools
+- Clear errors for missing files and unsupported encrypted PDFs
 - Pure-Rust PDF backend for structure, outlines, rendering, text extraction, and selection boxes
 - Unit tests for page metadata and PDF text layout parsing
 
@@ -48,8 +49,10 @@ updates.
 
 ## Still planned
 
+- Sticky notes, freehand ink, and text-box annotations
+- Signatures and stamps
+- Forms, OCR, and page organization
 - EPUB, Office/OpenDocument, and other formats
-- Annotations, forms, signing, OCR, and page organization
 
 ## Documentation
 
@@ -60,6 +63,6 @@ updates.
 
 ## Data and configuration
 
-Columba will render PDF pages into temporary files under the user cache
-directory and will not modify source documents. Vela remains the file manager;
-Columba is a viewer, not an editor.
+Columba renders PDF pages into temporary files under the user cache directory.
+Source PDFs are modified only when you explicitly save a markup annotation,
+using an incremental PDF update. Vela remains the file manager.

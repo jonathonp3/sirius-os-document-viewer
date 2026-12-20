@@ -95,6 +95,30 @@ impl PageSelection {
         (!result.is_empty()).then_some(result)
     }
 
+    fn selected_quads(&self) -> Option<Vec<[f64; 8]>> {
+        let (start, end) = self.selected_range()?;
+        let quads: Vec<[f64; 8]> = self
+            .words
+            .iter()
+            .skip(start)
+            .take(end - start + 1)
+            .map(|word| {
+                let top = self.page_height - word.y_min;
+                let bottom = self.page_height - word.y_max;
+                [
+                    word.x_min, top, word.x_max, top, word.x_min, bottom, word.x_max, bottom,
+                ]
+            })
+            .collect();
+        (!quads.is_empty()).then_some(quads)
+    }
+
+    fn clear_selection(&self) {
+        self.anchor.set(None);
+        self.focus.set(None);
+        self.area.queue_draw();
+    }
+
     fn draw(&self, cr: &gtk::cairo::Context, width: i32, height: i32) {
         let Some((start, end)) = self.selected_range() else {
             return;
@@ -227,6 +251,9 @@ fn build_ui(application: &adw::Application) {
     fit_button.set_tooltip_text(Some("Fit width (Ctrl+0)"));
     let search_button = gtk::Button::from_icon_name("edit-find-symbolic");
     search_button.set_tooltip_text(Some("Search document (Ctrl+F)"));
+    let annotate_button = gtk::MenuButton::new();
+    annotate_button.set_icon_name("document-edit-symbolic");
+    annotate_button.set_tooltip_text(Some("Annotate selected text"));
     let fullscreen_button = gtk::Button::from_icon_name("view-fullscreen-symbolic");
     fullscreen_button.set_tooltip_text(Some("Fullscreen (F11)"));
     let menu_button = gtk::MenuButton::new();
@@ -242,6 +269,7 @@ fn build_ui(application: &adw::Application) {
     header.pack_start(&page_total);
     header.pack_end(&fullscreen_button);
     header.pack_end(&search_button);
+    header.pack_end(&annotate_button);
     header.pack_end(&fit_button);
     header.pack_end(&zoom_in_button);
     header.pack_end(&zoom_out_button);
@@ -267,6 +295,24 @@ fn build_ui(application: &adw::Application) {
     let menu_popover = gtk::Popover::new();
     menu_popover.set_child(Some(&menu_box));
     menu_button.set_popover(Some(&menu_popover));
+
+    let annotate_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    annotate_box.set_margin_top(6);
+    annotate_box.set_margin_bottom(6);
+    annotate_box.set_margin_start(6);
+    annotate_box.set_margin_end(6);
+    let highlight_button = gtk::Button::with_label("Highlight");
+    highlight_button.add_css_class("flat");
+    let underline_button = gtk::Button::with_label("Underline");
+    underline_button.add_css_class("flat");
+    let strikeout_button = gtk::Button::with_label("Strikeout");
+    strikeout_button.add_css_class("flat");
+    annotate_box.append(&highlight_button);
+    annotate_box.append(&underline_button);
+    annotate_box.append(&strikeout_button);
+    let annotate_popover = gtk::Popover::new();
+    annotate_popover.set_child(Some(&annotate_box));
+    annotate_button.set_popover(Some(&annotate_popover));
 
     let search_entry = gtk::SearchEntry::new();
     search_entry.set_placeholder_text(Some("Find in document"));
@@ -461,6 +507,30 @@ fn build_ui(application: &adw::Application) {
         about_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.show_about();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let highlight_popover = annotate_popover.clone();
+    highlight_button.connect_clicked(move |_| {
+        highlight_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.annotate_selection(pdf::MarkupKind::Highlight);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let underline_popover = annotate_popover.clone();
+    underline_button.connect_clicked(move |_| {
+        underline_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.annotate_selection(pdf::MarkupKind::Underline);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let strikeout_popover = annotate_popover.clone();
+    strikeout_button.connect_clicked(move |_| {
+        strikeout_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.annotate_selection(pdf::MarkupKind::Strikeout);
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -1572,6 +1642,66 @@ impl Viewer {
         if self.set_clipboard_text(&text) {
             self.status.set_text("Copied selected text");
         }
+    }
+
+    fn annotate_selection(self: &Rc<Self>, kind: pdf::MarkupKind) {
+        let (path, page_index, quads, text) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                return;
+            };
+            let page_index = document.current_page.get();
+            let Some(page) = document.pages.get(page_index) else {
+                return;
+            };
+            let Some(quads) = page.selection.selected_quads() else {
+                self.status.set_text("Select text on the page first");
+                return;
+            };
+            let text = page.selection.selected_text().unwrap_or_default();
+            (document.path.clone(), page_index, quads, text)
+        };
+        let color = match kind {
+            pdf::MarkupKind::Highlight => [0.976, 0.886, 0.686],
+            pdf::MarkupKind::Underline => [0.537, 0.706, 0.980],
+            pdf::MarkupKind::Strikeout => [0.953, 0.545, 0.659],
+        };
+        match pdf::add_markup_annotation(&path, page_index, kind, &quads, color, &text) {
+            Ok(()) => {
+                let label = match kind {
+                    pdf::MarkupKind::Highlight => "Highlight",
+                    pdf::MarkupKind::Underline => "Underline",
+                    pdf::MarkupKind::Strikeout => "Strikeout",
+                };
+                self.status.set_text(&format!("{label} saved to the PDF"));
+                if let Some(document) = self.documents.borrow().get(self.active_tab.get())
+                    && let Some(page) = document.pages.get(page_index)
+                {
+                    page.selection.clear_selection();
+                }
+                self.rerender_page(page_index);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not save annotation: {error}"));
+            }
+        }
+    }
+
+    fn rerender_page(self: &Rc<Self>, page_index: usize) {
+        let generation = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                return;
+            };
+            let Some(page) = document.pages.get(page_index) else {
+                return;
+            };
+            page.rendered.set(false);
+            page.pending.set(false);
+            document.generation
+        };
+        self.request_page_render(page_index, generation);
     }
 
     fn print_current(self: &Rc<Self>) {

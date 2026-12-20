@@ -4,7 +4,7 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
-use lopdf::{Document as LopdfDocument, Object, ObjectId};
+use lopdf::{Document as LopdfDocument, IncrementalDocument, Object, ObjectId, Stream, dictionary};
 use stet_graphics::text::{text_lines, text_runs};
 use stet_pdf_reader::{LayerSet, PdfDocument, TextExtraction};
 
@@ -194,6 +194,210 @@ pub struct OutlineEntry {
     pub depth: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkupKind {
+    Highlight,
+    Underline,
+    Strikeout,
+}
+
+impl MarkupKind {
+    fn subtype(self) -> &'static str {
+        match self {
+            Self::Highlight => "Highlight",
+            Self::Underline => "Underline",
+            Self::Strikeout => "Strikeout",
+        }
+    }
+}
+
+fn quad_bounds(quad: &[f64; 8]) -> (f64, f64, f64, f64) {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for point in quad.as_chunks::<2>().0 {
+        min_x = min_x.min(point[0]);
+        min_y = min_y.min(point[1]);
+        max_x = max_x.max(point[0]);
+        max_y = max_y.max(point[1]);
+    }
+    (min_x, min_y, max_x, max_y)
+}
+
+pub fn add_markup_annotation(
+    path: &Path,
+    page_index: usize,
+    kind: MarkupKind,
+    quads: &[[f64; 8]],
+    color: [f32; 3],
+    contents: &str,
+) -> Result<(), String> {
+    if quads.is_empty() {
+        return Err("No text selection to annotate".to_string());
+    }
+
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for annotation: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("Incremental annotations are not supported for encrypted PDFs".to_string());
+    }
+    let page_id = incremental
+        .get_prev_documents()
+        .get_pages()
+        .get(&((page_index + 1) as u32))
+        .copied()
+        .ok_or_else(|| format!("Page {} does not exist", page_index + 1))?;
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for quad in quads {
+        let (quad_min_x, quad_min_y, quad_max_x, quad_max_y) = quad_bounds(quad);
+        min_x = min_x.min(quad_min_x);
+        min_y = min_y.min(quad_min_y);
+        max_x = max_x.max(quad_max_x);
+        max_y = max_y.max(quad_max_y);
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return Err("Invalid annotation geometry".to_string());
+    }
+
+    let mut appearance = String::from("q\n");
+    if kind == MarkupKind::Highlight {
+        appearance.push_str("/GS0 gs\n");
+        appearance.push_str(&format!("{} {} {} rg\n", color[0], color[1], color[2]));
+        for quad in quads {
+            let (left, bottom, right, top) = quad_bounds(quad);
+            appearance.push_str(&format!(
+                "{} {} {} {} re\n",
+                left,
+                bottom,
+                right - left,
+                top - bottom
+            ));
+        }
+        appearance.push_str("f\n");
+    } else {
+        appearance.push_str(&format!(
+            "{} {} {} RG\n1.2 w\n",
+            color[0], color[1], color[2]
+        ));
+        for quad in quads {
+            let (left, bottom, right, top) = quad_bounds(quad);
+            let y = match kind {
+                MarkupKind::Underline => bottom + 1.2,
+                MarkupKind::Strikeout => (top + bottom) / 2.0,
+                MarkupKind::Highlight => unreachable!(),
+            };
+            appearance.push_str(&format!("{left} {y} m {right} {y} l S\n"));
+        }
+    }
+    appearance.push_str("Q\n");
+
+    let resources = if kind == MarkupKind::Highlight {
+        dictionary! {
+            "ExtGState" => dictionary! {
+                "GS0" => dictionary! {
+                    "Type" => "ExtGState",
+                    "CA" => 0.35,
+                    "ca" => 0.35,
+                }
+            }
+        }
+    } else {
+        dictionary! {}
+    };
+    let appearance_id = incremental.new_document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![min_x.into(), min_y.into(), max_x.into(), max_y.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => Object::Dictionary(resources),
+        },
+        appearance.into_bytes(),
+    ));
+
+    let mut quad_values = Vec::with_capacity(quads.len() * 8);
+    for quad in quads {
+        for value in quad {
+            quad_values.push((*value).into());
+        }
+    }
+    let annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => kind.subtype(),
+        "Rect" => vec![min_x.into(), min_y.into(), max_x.into(), max_y.into()],
+        "QuadPoints" => quad_values,
+        "C" => vec![
+            color[0].into(),
+            color[1].into(),
+            color[2].into(),
+        ],
+        "CA" => if kind == MarkupKind::Highlight { 0.35 } else { 1.0 },
+        "F" => 4,
+        "P" => page_id,
+        "T" => Object::string_literal("Columba"),
+        "Contents" => Object::string_literal(contents),
+        "AP" => dictionary! { "N" => appearance_id },
+    };
+    let annotation_id = incremental.new_document.add_object(annotation);
+
+    incremental
+        .opt_clone_object_to_new_document(page_id)
+        .map_err(|error| format!("Could not prepare page for annotation: {error}"))?;
+    let annots_id = incremental
+        .new_document
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|page| page.get(b"Annots").ok())
+        .and_then(|object| object.as_reference().ok());
+    if let Some(annots_id) = annots_id {
+        incremental
+            .opt_clone_object_to_new_document(annots_id)
+            .map_err(|error| format!("Could not prepare annotations array: {error}"))?;
+        let annotations = incremental
+            .new_document
+            .get_object_mut(annots_id)
+            .and_then(Object::as_array_mut)
+            .map_err(|error| format!("Invalid annotation array: {error}"))?;
+        annotations.push(Object::Reference(annotation_id));
+    } else {
+        let page = incremental
+            .new_document
+            .get_dictionary_mut(page_id)
+            .map_err(|error| format!("Could not prepare page: {error}"))?;
+        let mut annotations = match page.get(b"Annots") {
+            Ok(Object::Array(array)) => array.clone(),
+            _ => Vec::new(),
+        };
+        annotations.push(Object::Reference(annotation_id));
+        page.set("Annots", Object::Array(annotations));
+    }
+
+    let temporary = path.with_file_name(format!(
+        ".{}.columba-annotation-{}.pdf",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = incremental.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save annotation: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!(
+            "Could not replace PDF with annotated copy: {error}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -293,6 +497,50 @@ mod tests {
     #[test]
     fn rejects_missing_pdf_input() {
         assert!(inspect(Path::new("/no/such/columba-test.pdf")).is_err());
+    }
+
+    #[test]
+    fn saves_markup_annotation_incrementally() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-annotation-test-{}.pdf",
+            std::process::id()
+        ));
+        document.save(&path).unwrap();
+
+        add_markup_annotation(
+            &path,
+            0,
+            MarkupKind::Highlight,
+            &[[10.0, 100.0, 80.0, 100.0, 10.0, 90.0, 80.0, 90.0]],
+            [1.0, 0.8, 0.2],
+            "test",
+        )
+        .unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let first_page = loaded.page_iter().next().unwrap();
+        let annotations = loaded.get_page_annotations(first_page).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(annotations.len(), 1);
     }
 
     #[test]

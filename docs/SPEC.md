@@ -88,6 +88,13 @@ Settings and About windows.
 Printing uses the GTK print dialog. PDF pages are rendered with Poppler and
 fitted to the printer page with margins.
 
+## Markup annotations
+
+Highlight, underline, and strikeout can be applied to a text selection and
+saved with an incremental PDF update. The Rust backend writes the annotation
+geometry and an appearance stream, including the selected text as annotation
+contents. Existing PDF objects are preserved.
+
 ## Packaging
 
 CI builds and publishes `Columba-<version>.AppImage` with checksum and zsync
