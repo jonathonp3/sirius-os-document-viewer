@@ -4,53 +4,106 @@ Columba is the native document viewer for Sirius OS. It belongs to the same
 constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 (photos), and Pictor (video).
 
-**Status:** packaged tabbed document viewer with PDF, EPUB, Office/OpenDocument, annotation, OCR, page-organization, recent-document, sidebar, settings, printing, and Gearlever-ready AppImage support.
+**Status:** packaged tabbed document viewer with PDF, EPUB, and
+Office/OpenDocument support; annotations, forms, OCR, page organization, search,
+recent documents, sidebar, settings, printing, and Gearlever-ready AppImage
+releases.
 
-## Implemented so far
+## Highlights
 
-- Native GTK4 + libadwaita app named **Columba**
-- Open a PDF, EPUB, DOCX, ODT, PPTX, or RTF from Files, a command-line path, the Open dialog, or drag-and-drop from Vela
-- Convert EPUB and Office/OpenDocument files to cached PDFs for the normal viewer
-- Open dialog remembers the last used directory
-- Continuous vertical page view with lazy page rendering
-- Previous / next page navigation and page-number entry
-- Zoom in / out and fit-to-width
-- Search across document text, jumping to matching pages
-- Mouse text selection on pages and per-page text copy
-- Highlight, underline, and strikeout annotations saved incrementally to the PDF
-- Freehand ink annotations drawn directly on pages and saved to the PDF
-- Sticky-note annotations with a saved text composer and click-to-read note icons
-- Visible text-box annotations with wrapped text saved into the PDF
-- Typed signature annotations and text stamps saved into the PDF
-- Rotate the current page or all pages, saved incrementally to the PDF
-- Delete the current page with confirmation
-- Move the current page up or down in the page tree
-- Extract the current page into a separate PDF
-- Merge another PDF into the current document
-- Split the document after the current page into two PDFs
-- Fill AcroForm text, checkbox, radio, and choice fields and save regenerated appearances
-- Offline OCR for the current page adds an invisible searchable and selectable text layer
-- In-app Help with the complete user guide and examples
+- Native GTK4 + libadwaita application
+- Reads PDF, EPUB, DOCX, ODT, PPTX, and RTF documents
+- Opens files from the Open dialog, a command-line path, recent documents, or
+  drag-and-drop from Vela
+- Continuous page view with lazy rendering, tabs, zoom, and page navigation
+- Text search, mouse text selection, selected-text copy, and per-page text copy
+- Highlights, underline, strikeout, freehand ink, sticky notes, text boxes,
+  signatures, and stamps
+- Fillable form support for text, checkbox, radio, and choice fields
+- Offline OCR that adds a searchable and selectable text layer
+- Page rotation, deletion, reordering, extraction, merging, and splitting
+- Thumbnails, PDF outlines, fullscreen, printing, and reading-position settings
+- In-app Help and a complete user guide with examples
+- Gearlever-ready AppImage releases
+
+## Supported formats
+
+| Format | Handling |
+| --- | --- |
+| PDF | Opened directly |
+| EPUB | Converted to a cached PDF for viewing |
+| DOCX | Converted to a cached PDF for viewing |
+| ODT | Converted to a cached PDF for viewing |
+| PPTX | Converted to a cached PDF for viewing |
+| RTF | Converted to a cached PDF for viewing |
+
+EPUB and Office/OpenDocument files are converted with the pure-Rust `ebook-rs`
+engine. The original source file is not modified. Converted copies live under
+the user cache directory; annotations and page edits on a converted copy are not
+written back to the original EPUB/Office file.
+
+## Reading and navigation
+
+- Previous and next page buttons, page-number entry, Page Up/Down, Home, and End
+- Zoom controls, fit-to-width, and keyboard zoom shortcuts
 - Tabbed documents with switching and closing
+- Thumbnail and outline sidebar toggled with F9
+- Fullscreen with F11 and Escape
 - Recent Documents window
-- Thumbnails and PDF outline sidebar
-- Settings window for reading position and search wrapping
-- About window
-- Fullscreen with F11 / Escape
-- Print via the GTK print dialog and Ctrl+P
-- Remembers the last read page per document
-- Clear errors for missing files and unsupported encrypted PDFs
-- Pure-Rust PDF backend for structure, outlines, rendering, text extraction, and selection boxes
-- Unit tests for page metadata and PDF text layout parsing
+- Search with optional wrap-around after the last page
+- Remember last read page per document
 
-The PDF backend is pure Rust: `lopdf` handles document structure, page
-metadata, and outlines; `hayro` renders pages; and `stet-pdf-reader` extracts
-text and word boxes for search and selection. No Poppler runtime is required.
+## Annotations
+
+Annotations are written into the PDF immediately and the current page is
+re-rendered.
+
+- **Highlight**, **Underline**, and **Strikeout** from the selected text
+- **Ink** tool for freehand drawing directly on a page
+- **Sticky Note** with a text composer and click-to-read note icons
+- **Text Box** with wrapped visible text
+- **Signature** using an italic signature font
+- **Stamp** with bordered red text, defaulting to `APPROVED`
+
+The PDF must be writable. Incremental annotations are not supported for
+encrypted PDFs.
+
+## Forms
+
+Choose **Fill Form Fields…** from the main menu. Columba lists editable
+AcroForm text, checkbox, radio, and choice fields, saves their values, and
+regenerates field appearances. Push-button and signature fields are not editable
+through this dialog.
+
+## OCR
+
+Choose **OCR Current Page** to recognize text on the current page. OCR runs in
+the background with bundled pure-Rust `ocrs` models and adds an invisible text
+layer, making a scanned page searchable and selectable. The bundled models are
+English/Latin.
+
+The AppImage includes the OCR models; local packaging fetches them with
+checksum verification from `packaging/download-ocr-models.sh`. The
+`COLUMBA_OCR_MODELS` environment variable can point at a directory containing
+`text-detection.onnx` and `text-recognition.onnx`.
+
+## Page organization
+
+These actions are available from the main menu:
+
+- Rotate Page Right / Rotate Page Left / Rotate All Pages Right
+- Delete Current Page, with confirmation
+- Move Page Up / Move Page Down
+- Extract Current Page into a new PDF
+- Merge PDF, appending another PDF's pages to the current document
+- Split After Current Page into `<name>-part-1.pdf` and `<name>-part-2.pdf`
+
+Rotation and annotations use incremental updates where supported. Extraction and
+splitting leave the source PDF unchanged.
 
 ## Install
 
-Download the latest AppImage from the repository releases and open it with
-Gearlever:
+Download the latest release assets and open the AppImage with Gearlever:
 
 ```text
 Columba-<version>.AppImage
@@ -58,13 +111,39 @@ Columba-<version>.AppImage.sha256
 Columba-<version>.AppImage.zsync
 ```
 
-CI builds and publishes these assets; the zsync file is used by Gearlever for
-updates.
+CI builds and publishes these assets to the `latest` release. Gearlever uses the
+zsync file for updates.
 
-## Still planned
+## Help
 
-- Additional OCR languages
-- Spreadsheets and more document formats
+- Open **Menu → Help** inside Columba for the full in-app guide.
+- [User guide with feature walkthroughs and examples](docs/USER_GUIDE.md)
+
+## Build and test
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build
+```
+
+AppImage packaging and release details are in
+[PACKAGING.md](docs/PACKAGING.md). Local development details are in
+[DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Backend
+
+Document processing is pure Rust:
+
+- `lopdf` — PDF structure, outlines, page operations, annotations, and saving
+- `hayro` — PDF page and thumbnail rendering
+- `stet-pdf-reader` / `stet-graphics` — text extraction and word boxes
+- `pdfer_forms` — AcroForm inspection and filling
+- `ocrs` / `rten` — offline OCR
+- `ebook-rs` — EPUB and Office/OpenDocument conversion
+
+No Poppler runtime is required.
 
 ## Documentation
 
@@ -72,10 +151,33 @@ updates.
 - [Product specification](docs/SPEC.md)
 - [Development and checks](docs/DEVELOPMENT.md)
 - [Packaging plan](docs/PACKAGING.md)
-- [First prompt for Vega](docs/FIRST_PROMPT.md)
+- [Initial project prompt](docs/FIRST_PROMPT.md)
 
-## Data and configuration
+## File safety and data
 
-Columba renders PDF pages into temporary files under the user cache directory.
-Source PDFs are modified only when you explicitly save a markup annotation,
-using an incremental PDF update. Vela remains the file manager.
+- Annotation edits, form fills, OCR layers, rotation, page deletion, page
+  reordering, and merges can modify the current PDF. Keep a backup of important
+  documents.
+- Extraction and splitting create new files and leave the source unchanged.
+- Converted EPUB/Office copies are stored under the user cache directory.
+- Columba does not upload documents or OCR text to a network service.
+- `columba --version` prints the application version.
+
+## Known limitations
+
+- Password-protected PDFs are not supported.
+- Push-button and signature form fields are not editable in the form dialog.
+- OCR currently uses English/Latin models.
+- Annotations and page edits made to a converted EPUB/Office copy are not saved
+  back to the original file.
+- Spreadsheets are not yet supported.
+
+## Still planned
+
+- Additional OCR languages
+- Spreadsheet support and more document formats
+
+## Credits
+
+Columba uses the Rust crates listed in [Backend](#backend), along with GTK4 and
+libadwaita for its native interface.
