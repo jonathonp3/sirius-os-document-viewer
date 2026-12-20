@@ -1071,6 +1071,125 @@ pub fn extract_page(path: &Path, page_index: usize, output: &Path) -> Result<(),
     Ok(())
 }
 
+pub fn extract_page_range(
+    path: &Path,
+    first_page: usize,
+    last_page: usize,
+    output: &Path,
+) -> Result<(), String> {
+    if path == output {
+        return Err("Choose a different output file".to_string());
+    }
+    if first_page > last_page {
+        return Err("Invalid page range".to_string());
+    }
+    let mut document = LopdfDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for extraction: {error}"))?;
+    if document.is_encrypted() {
+        return Err("Page extraction is not supported for encrypted PDFs".to_string());
+    }
+    let page_count = document.get_pages().len();
+    if last_page >= page_count {
+        return Err(format!("Page {} does not exist", last_page + 1));
+    }
+    let keep_start = (first_page + 1) as u32;
+    let keep_end = (last_page + 1) as u32;
+    let mut remove: Vec<u32> = (1..=page_count as u32)
+        .filter(|page| *page < keep_start || *page > keep_end)
+        .collect();
+    remove.sort_unstable_by(|left, right| right.cmp(left));
+    for page in remove {
+        document.delete_pages(&[page]);
+    }
+    document.prune_objects();
+    document.renumber_objects();
+
+    let temporary = output.with_file_name(format!(
+        ".{}.columba-extract-{}.pdf",
+        output
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "part.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = document.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save extracted pages: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, output) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not write extracted pages: {error}"));
+    }
+    Ok(())
+}
+
+pub fn split_document_after(
+    path: &Path,
+    split_after: usize,
+    directory: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let document = LopdfDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for splitting: {error}"))?;
+    let page_count = document.get_pages().len();
+    if split_after + 1 >= page_count {
+        return Err("There are no pages after the current page".to_string());
+    }
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| "document".to_string());
+    let first = directory.join(format!("{stem}-part-1.pdf"));
+    let second = directory.join(format!("{stem}-part-2.pdf"));
+    extract_page_range(path, 0, split_after, &first)?;
+    extract_page_range(path, split_after + 1, page_count - 1, &second)?;
+    Ok(vec![first, second])
+}
+
+pub fn merge_pdf(path: &Path, source_path: &Path) -> Result<usize, String> {
+    if path == source_path {
+        return Err("Choose a different PDF to merge".to_string());
+    }
+    let mut target = LopdfDocument::load(path)
+        .map_err(|error| format!("Could not open current PDF for merging: {error}"))?;
+    let mut source = LopdfDocument::load(source_path)
+        .map_err(|error| format!("Could not open PDF to merge: {error}"))?;
+    if target.is_encrypted() || source.is_encrypted() {
+        return Err("Merging encrypted PDFs is not supported".to_string());
+    }
+    let source_page_count = source.get_pages().len();
+    if source_page_count == 0 {
+        return Err("The PDF to merge has no pages".to_string());
+    }
+    let source_page_ids: Vec<ObjectId> = source.get_pages().values().copied().collect();
+    rebuild_page_tree(&mut source, &source_page_ids)?;
+    source.renumber_objects_with(target.max_id + 1);
+    let source_max_id = source.max_id;
+    let source_page_ids: Vec<ObjectId> = source.get_pages().values().copied().collect();
+    let mut page_ids: Vec<ObjectId> = target.get_pages().values().copied().collect();
+    page_ids.extend(source_page_ids);
+    target.objects.extend(source.objects);
+    target.max_id = target.max_id.max(source_max_id);
+    rebuild_page_tree(&mut target, &page_ids)?;
+    target.prune_objects();
+
+    let temporary = path.with_file_name(format!(
+        ".{}.columba-merge-{}.pdf",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = target.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save merged PDF: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not replace PDF with merged copy: {error}"));
+    }
+    Ok(source_page_count)
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -1129,6 +1248,34 @@ pub fn render_thumbnail(path: &Path, page: usize, directory: &Path) -> Result<Pa
 mod tests {
     use super::*;
     use lopdf::dictionary;
+
+    fn write_test_pdf(path: &Path, page_count: usize) {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let mut kids = Vec::new();
+        for _ in 0..page_count {
+            let page = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+            });
+            kids.push(page.into());
+        }
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => kids,
+                "Count" => page_count as i64,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        document.save(path).unwrap();
+    }
 
     #[test]
     fn reads_page_count_and_aspect_ratio_from_lopdf() {
@@ -1533,6 +1680,48 @@ mod tests {
         let _ = std::fs::remove_file(&output);
         assert_eq!(original.get_pages().len(), 3);
         assert_eq!(extracted.get_pages().len(), 1);
+    }
+
+    #[test]
+    fn merges_another_pdf_into_the_current_document() {
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-merge-target-{}.pdf",
+            std::process::id()
+        ));
+        let source = std::env::temp_dir().join(format!(
+            "columba-pdf-merge-source-{}.pdf",
+            std::process::id()
+        ));
+        write_test_pdf(&path, 2);
+        write_test_pdf(&source, 3);
+        let merged = merge_pdf(&path, &source).unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&source);
+        assert_eq!(merged, 3);
+        assert_eq!(loaded.get_pages().len(), 5);
+    }
+
+    #[test]
+    fn splits_document_after_current_page() {
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-split-source-{}.pdf",
+            std::process::id()
+        ));
+        write_test_pdf(&path, 3);
+        let directory =
+            std::env::temp_dir().join(format!("columba-pdf-split-output-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let outputs = split_document_after(&path, 1, &directory).unwrap();
+        let first = LopdfDocument::load(&outputs[0]).unwrap();
+        let second = LopdfDocument::load(&outputs[1]).unwrap();
+        let _ = std::fs::remove_file(&path);
+        for output in &outputs {
+            let _ = std::fs::remove_file(output);
+        }
+        let _ = std::fs::remove_dir(&directory);
+        assert_eq!(first.get_pages().len(), 2);
+        assert_eq!(second.get_pages().len(), 1);
     }
 
     #[test]

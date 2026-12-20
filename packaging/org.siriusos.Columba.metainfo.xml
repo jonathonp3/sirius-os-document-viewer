@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
   <releases>
+    <release version="0.17.0" date="2026-12-20">
+      <description><p>Add Merge PDF to append another document's pages, and Split After Current Page to export the document as two PDFs.</p></description>
+    </release>
     <release version="0.16.0" date="2026-12-20">
       <description><p>Add Extract Current Page. Choose an output PDF and export the current page with its annotations and resources while leaving the source document unchanged.</p></description>
     </release>

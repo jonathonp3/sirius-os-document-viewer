@@ -440,6 +440,10 @@ fn build_ui(application: &adw::Application) {
     move_page_down_button.add_css_class("flat");
     let extract_page_button = gtk::Button::with_label("Extract Current Page…");
     extract_page_button.add_css_class("flat");
+    let merge_button = gtk::Button::with_label("Merge PDF…");
+    merge_button.add_css_class("flat");
+    let split_button = gtk::Button::with_label("Split After Current Page…");
+    split_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
     menu_box.append(&rotate_page_right_button);
     menu_box.append(&rotate_page_left_button);
@@ -448,6 +452,8 @@ fn build_ui(application: &adw::Application) {
     menu_box.append(&move_page_up_button);
     menu_box.append(&move_page_down_button);
     menu_box.append(&extract_page_button);
+    menu_box.append(&merge_button);
+    menu_box.append(&split_button);
     let recent_button = gtk::Button::with_label("Recent Documents");
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
@@ -734,6 +740,22 @@ fn build_ui(application: &adw::Application) {
         extract_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.extract_current_page();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let merge_popover = menu_popover.clone();
+    merge_button.connect_clicked(move |_| {
+        merge_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.merge_document();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let split_popover = menu_popover.clone();
+    split_button.connect_clicked(move |_| {
+        split_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.split_after_current_page();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -2195,6 +2217,100 @@ impl Viewer {
                 Err(error) => viewer
                     .status
                     .set_text(&format!("Could not extract page: {error}")),
+            }
+        });
+    }
+
+    fn merge_document(self: &Rc<Self>) {
+        let (path, page_index) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (document.path.clone(), document.current_page.get())
+        };
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title("Merge PDF");
+        dialog.set_modal(true);
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("PDF documents"));
+        filter.add_suffix("pdf");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        dialog.set_filters(Some(&filters));
+        if let Some(parent) = path.parent() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(parent)));
+        }
+        let weak = Rc::downgrade(self);
+        let window = self.window.clone();
+        glib::spawn_future_local(async move {
+            let Ok(file) = dialog.open_future(Some(&window)).await else {
+                return;
+            };
+            let Some(source) = file.path() else {
+                return;
+            };
+            let Some(viewer) = weak.upgrade() else {
+                return;
+            };
+            match pdf::merge_pdf(&path, &source) {
+                Ok(pages) => {
+                    viewer.reload_document(path, page_index);
+                    viewer.status.set_text(&format!("Merged {pages} pages"));
+                }
+                Err(error) => viewer
+                    .status
+                    .set_text(&format!("Could not merge PDF: {error}")),
+            }
+        });
+    }
+
+    fn split_after_current_page(self: &Rc<Self>) {
+        let (path, page_index, page_count) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (
+                document.path.clone(),
+                document.current_page.get(),
+                document.page_count,
+            )
+        };
+        if page_index + 1 >= page_count {
+            self.status
+                .set_text("There are no pages after the current page");
+            return;
+        }
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title("Split After Current Page");
+        dialog.set_modal(true);
+        if let Some(parent) = path.parent() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(parent)));
+        }
+        let weak = Rc::downgrade(self);
+        let window = self.window.clone();
+        glib::spawn_future_local(async move {
+            let Ok(folder) = dialog.select_folder_future(Some(&window)).await else {
+                return;
+            };
+            let Some(directory) = folder.path() else {
+                return;
+            };
+            let Some(viewer) = weak.upgrade() else {
+                return;
+            };
+            match pdf::split_document_after(&path, page_index, &directory) {
+                Ok(outputs) => viewer.status.set_text(&format!(
+                    "Split into {} PDFs in {}",
+                    outputs.len(),
+                    directory.display()
+                )),
+                Err(error) => viewer
+                    .status
+                    .set_text(&format!("Could not split PDF: {error}")),
             }
         });
     }

@@ -25,6 +25,8 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Delete the current page with confirmation
 - Move the current page up or down in the page tree
 - Extract the current page into a separate PDF
+- Merge another PDF into the current document
+- Split the document after the current page into two PDFs
 - Tabbed documents with switching and closing
 - Recent Documents window
 - Thumbnails and PDF outline sidebar
@@ -58,7 +60,6 @@ updates.
 ## Still planned
 
 - Forms and OCR
-- Page merging and splitting
 - EPUB, Office/OpenDocument, and other formats
 
 ## Documentation
