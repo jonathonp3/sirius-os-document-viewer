@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
   <releases>
+    <release version="0.9.0" date="2026-12-20">
+      <description><p>Add a freehand ink annotation tool. Drag directly on a page to draw, then save the stroke as an incremental PDF ink annotation.</p></description>
+    </release>
     <release version="0.8.0" date="2026-12-20">
       <description><p>Add highlight, underline, and strikeout annotations for selected text and save them into the PDF with an incremental update.</p></description>
     </release>

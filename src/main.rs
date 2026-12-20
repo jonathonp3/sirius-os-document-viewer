@@ -33,6 +33,9 @@ struct PageSelection {
     words: Rc<Vec<pdf::TextWord>>,
     page_width: f64,
     page_height: f64,
+    ink_mode: Rc<Cell<bool>>,
+    ink_path: RefCell<Vec<(f64, f64)>>,
+    ink_finished: Rc<dyn Fn(Vec<[f64; 2]>)>,
     anchor: Cell<Option<usize>>,
     focus: Cell<Option<usize>>,
     drag_start: Cell<(f64, f64)>,
@@ -119,24 +122,75 @@ impl PageSelection {
         self.area.queue_draw();
     }
 
+    fn ink_points(&self) -> Option<Vec<[f64; 2]>> {
+        let path = self.ink_path.borrow();
+        if path.len() < 2 {
+            return None;
+        }
+        let width = f64::from(self.area.width());
+        let height = f64::from(self.area.height());
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        Some(
+            path.iter()
+                .map(|(x, y)| {
+                    [
+                        x * self.page_width / width,
+                        self.page_height - y * self.page_height / height,
+                    ]
+                })
+                .collect(),
+        )
+    }
+
+    fn clear_ink(&self) {
+        self.ink_path.borrow_mut().clear();
+        self.area.queue_draw();
+    }
+
+    fn finish_ink(&self) {
+        let points = self.ink_points();
+        self.clear_ink();
+        if let Some(points) = points {
+            (self.ink_finished)(points);
+        }
+    }
+
     fn draw(&self, cr: &gtk::cairo::Context, width: i32, height: i32) {
-        let Some((start, end)) = self.selected_range() else {
-            return;
-        };
         let scale_x = f64::from(width) / self.page_width;
         let scale_y = f64::from(height) / self.page_height;
-        let _ = cr.save();
-        cr.set_source_rgba(0.24, 0.52, 0.95, 0.32);
-        for word in self.words.iter().skip(start).take(end - start + 1) {
-            cr.rectangle(
-                word.x_min * scale_x,
-                word.y_min * scale_y,
-                (word.x_max - word.x_min) * scale_x,
-                (word.y_max - word.y_min) * scale_y,
-            );
-            let _ = cr.fill();
+        if let Some((start, end)) = self.selected_range() {
+            let _ = cr.save();
+            cr.set_source_rgba(0.24, 0.52, 0.95, 0.32);
+            for word in self.words.iter().skip(start).take(end - start + 1) {
+                cr.rectangle(
+                    word.x_min * scale_x,
+                    word.y_min * scale_y,
+                    (word.x_max - word.x_min) * scale_x,
+                    (word.y_max - word.y_min) * scale_y,
+                );
+                let _ = cr.fill();
+            }
+            let _ = cr.restore();
         }
-        let _ = cr.restore();
+        let ink = self.ink_path.borrow();
+        if !ink.is_empty() {
+            let _ = cr.save();
+            cr.set_source_rgba(0.537, 0.706, 0.98, 0.85);
+            cr.set_line_width(2.0);
+            cr.set_line_cap(gtk::cairo::LineCap::Round);
+            cr.set_line_join(gtk::cairo::LineJoin::Round);
+            let mut points = ink.iter();
+            if let Some(&(x, y)) = points.next() {
+                cr.move_to(x, y);
+                for &(x, y) in points {
+                    cr.line_to(x, y);
+                }
+                let _ = cr.stroke();
+            }
+            let _ = cr.restore();
+        }
     }
 }
 
@@ -180,6 +234,8 @@ struct Viewer {
     status: gtk::Label,
     search_revealer: gtk::Revealer,
     search_entry: gtk::SearchEntry,
+    ink_toggle: gtk::ToggleButton,
+    ink_mode: Rc<Cell<bool>>,
     sidebar_revealer: gtk::Revealer,
     sidebar_toggle: gtk::ToggleButton,
     thumbnails_list: gtk::ListBox,
@@ -254,6 +310,9 @@ fn build_ui(application: &adw::Application) {
     let annotate_button = gtk::MenuButton::new();
     annotate_button.set_icon_name("document-edit-symbolic");
     annotate_button.set_tooltip_text(Some("Annotate selected text"));
+    let ink_toggle = gtk::ToggleButton::new();
+    ink_toggle.set_icon_name("x-office-drawing-symbolic");
+    ink_toggle.set_tooltip_text(Some("Draw freehand ink on the page"));
     let fullscreen_button = gtk::Button::from_icon_name("view-fullscreen-symbolic");
     fullscreen_button.set_tooltip_text(Some("Fullscreen (F11)"));
     let menu_button = gtk::MenuButton::new();
@@ -270,6 +329,7 @@ fn build_ui(application: &adw::Application) {
     header.pack_end(&fullscreen_button);
     header.pack_end(&search_button);
     header.pack_end(&annotate_button);
+    header.pack_end(&ink_toggle);
     header.pack_end(&fit_button);
     header.pack_end(&zoom_in_button);
     header.pack_end(&zoom_out_button);
@@ -433,6 +493,8 @@ fn build_ui(application: &adw::Application) {
         status,
         search_revealer: search_revealer.clone(),
         search_entry: search_entry.clone(),
+        ink_toggle: ink_toggle.clone(),
+        ink_mode: Rc::new(Cell::new(false)),
         sidebar_revealer,
         sidebar_toggle: sidebar_toggle.clone(),
         thumbnails_list: thumbnails_list.clone(),
@@ -458,6 +520,18 @@ fn build_ui(application: &adw::Application) {
             viewer.sidebar_revealer.set_reveal_child(toggle.is_active());
             if toggle.is_active() {
                 viewer.start_thumbnails();
+            }
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    ink_toggle.connect_toggled(move |toggle| {
+        if let Some(viewer) = weak.upgrade() {
+            let active = toggle.is_active();
+            viewer.ink_mode.set(active);
+            if active {
+                viewer.status.set_text("Ink mode: drag on a page to draw");
+            } else if viewer.status.text().starts_with("Ink mode:") {
+                viewer.status.set_text("Ink mode off");
             }
         }
     });
@@ -621,7 +695,9 @@ fn build_ui(application: &adw::Application) {
         };
         match key {
             gtk::gdk::Key::Escape => {
-                if viewer.window.is_fullscreen() {
+                if viewer.ink_toggle.is_active() {
+                    viewer.ink_toggle.set_active(false);
+                } else if viewer.window.is_fullscreen() {
                     viewer.window.unfullscreen();
                 } else if viewer.search_revealer.reveals_child() {
                     viewer.search_revealer.set_reveal_child(false);
@@ -872,11 +948,20 @@ impl Viewer {
             selection_area.set_hexpand(true);
             selection_area.set_vexpand(true);
             selection_area.add_css_class("text-layer");
+            let weak_viewer = Rc::downgrade(self);
+            let ink_finished = Rc::new(move |points: Vec<[f64; 2]>| {
+                if let Some(viewer) = weak_viewer.upgrade() {
+                    viewer.save_ink(index, points);
+                }
+            });
             let selection = Rc::new(PageSelection {
                 area: selection_area.clone(),
                 words,
                 page_width: page_size.0,
                 page_height: page_size.1,
+                ink_mode: self.ink_mode.clone(),
+                ink_path: RefCell::new(Vec::new()),
+                ink_finished,
                 anchor: Cell::new(None),
                 focus: Cell::new(None),
                 drag_start: Cell::new((0.0, 0.0)),
@@ -893,6 +978,12 @@ impl Viewer {
             gesture.connect_drag_begin(move |_, x, y| {
                 if let Some(selection) = weak_selection.upgrade() {
                     selection.drag_start.set((x, y));
+                    if selection.ink_mode.get() {
+                        selection.ink_path.borrow_mut().clear();
+                        selection.ink_path.borrow_mut().push((x, y));
+                        selection.area.queue_draw();
+                        return;
+                    }
                     selection.anchor.set(None);
                     selection.focus.set(None);
                     if let Some(word) = selection.word_at(x, y) {
@@ -906,10 +997,24 @@ impl Viewer {
             gesture.connect_drag_update(move |_, offset_x, offset_y| {
                 if let Some(selection) = weak_selection.upgrade() {
                     let (start_x, start_y) = selection.drag_start.get();
+                    if selection.ink_mode.get() {
+                        selection
+                            .ink_path
+                            .borrow_mut()
+                            .push((start_x + offset_x, start_y + offset_y));
+                        selection.area.queue_draw();
+                        return;
+                    }
                     if let Some(word) = selection.word_at(start_x + offset_x, start_y + offset_y) {
                         selection.focus.set(Some(word));
                         selection.area.queue_draw();
                     }
+                }
+            });
+            let weak_selection = Rc::downgrade(&selection);
+            gesture.connect_drag_end(move |_, _, _| {
+                if let Some(selection) = weak_selection.upgrade() {
+                    selection.finish_ink();
                 }
             });
             selection_area.add_controller(gesture);
@@ -1702,6 +1807,32 @@ impl Viewer {
             document.generation
         };
         self.request_page_render(page_index, generation);
+    }
+
+    fn save_ink(self: &Rc<Self>, page_index: usize, points: Vec<[f64; 2]>) {
+        let path = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                return;
+            };
+            document.path.clone()
+        };
+        match pdf::add_ink_annotation(
+            &path,
+            page_index,
+            std::slice::from_ref(&points),
+            [0.537, 0.706, 0.980],
+            1.5,
+        ) {
+            Ok(()) => {
+                self.status.set_text("Ink saved to the PDF");
+                self.rerender_page(page_index);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not save ink: {error}"));
+            }
+        }
     }
 
     fn print_current(self: &Rc<Self>) {

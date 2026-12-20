@@ -346,6 +346,15 @@ pub fn add_markup_annotation(
     };
     let annotation_id = incremental.new_document.add_object(annotation);
 
+    save_incremental_annotation(path, page_id, incremental, annotation_id)
+}
+
+fn save_incremental_annotation(
+    path: &Path,
+    page_id: ObjectId,
+    mut incremental: IncrementalDocument,
+    annotation_id: ObjectId,
+) -> Result<(), String> {
     incremental
         .opt_clone_object_to_new_document(page_id)
         .map_err(|error| format!("Could not prepare page for annotation: {error}"))?;
@@ -396,6 +405,96 @@ pub fn add_markup_annotation(
         ));
     }
     Ok(())
+}
+
+pub fn add_ink_annotation(
+    path: &Path,
+    page_index: usize,
+    strokes: &[Vec<[f64; 2]>],
+    color: [f32; 3],
+    width: f32,
+) -> Result<(), String> {
+    if strokes.is_empty() || strokes.iter().any(|stroke| stroke.len() < 2) {
+        return Err("Draw a longer ink stroke first".to_string());
+    }
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for annotation: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("Incremental annotations are not supported for encrypted PDFs".to_string());
+    }
+    let page_id = incremental
+        .get_prev_documents()
+        .get_pages()
+        .get(&((page_index + 1) as u32))
+        .copied()
+        .ok_or_else(|| format!("Page {} does not exist", page_index + 1))?;
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for stroke in strokes {
+        for point in stroke {
+            min_x = min_x.min(point[0]);
+            min_y = min_y.min(point[1]);
+            max_x = max_x.max(point[0]);
+            max_y = max_y.max(point[1]);
+        }
+    }
+
+    let mut appearance = format!(
+        "q\n{} {} {} RG\n{width} w\n1 J 1 j\n",
+        color[0], color[1], color[2]
+    );
+    for stroke in strokes {
+        let Some(first) = stroke.first() else {
+            continue;
+        };
+        appearance.push_str(&format!("{} {} m\n", first[0], first[1]));
+        for point in stroke.iter().skip(1) {
+            appearance.push_str(&format!("{} {} l\n", point[0], point[1]));
+        }
+        appearance.push_str("S\n");
+    }
+    appearance.push_str("Q\n");
+
+    let appearance_id = incremental.new_document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![min_x.into(), min_y.into(), max_x.into(), max_y.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! {},
+        },
+        appearance.into_bytes(),
+    ));
+
+    let ink_list: Vec<Object> = strokes
+        .iter()
+        .map(|stroke| {
+            Object::Array(
+                stroke
+                    .iter()
+                    .flat_map(|point| [point[0].into(), point[1].into()])
+                    .collect(),
+            )
+        })
+        .collect();
+    let annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Ink",
+        "Rect" => vec![min_x.into(), min_y.into(), max_x.into(), max_y.into()],
+        "InkList" => ink_list,
+        "C" => vec![color[0].into(), color[1].into(), color[2].into()],
+        "F" => 4,
+        "P" => page_id,
+        "T" => Object::string_literal("Columba"),
+        "Contents" => Object::string_literal("Freehand ink"),
+        "AP" => dictionary! { "N" => appearance_id },
+    };
+    let annotation_id = incremental.new_document.add_object(annotation);
+    save_incremental_annotation(path, page_id, incremental, annotation_id)
 }
 
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
@@ -534,6 +633,47 @@ mod tests {
             &[[10.0, 100.0, 80.0, 100.0, 10.0, 90.0, 80.0, 90.0]],
             [1.0, 0.8, 0.2],
             "test",
+        )
+        .unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let first_page = loaded.page_iter().next().unwrap();
+        let annotations = loaded.get_page_annotations(first_page).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(annotations.len(), 1);
+    }
+
+    #[test]
+    fn saves_ink_annotation_incrementally() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path =
+            std::env::temp_dir().join(format!("columba-pdf-ink-test-{}.pdf", std::process::id()));
+        document.save(&path).unwrap();
+
+        add_ink_annotation(
+            &path,
+            0,
+            &[vec![[20.0, 40.0], [45.0, 55.0], [70.0, 40.0]]],
+            [0.5, 0.7, 1.0],
+            1.5,
         )
         .unwrap();
         let loaded = LopdfDocument::load(&path).unwrap();
