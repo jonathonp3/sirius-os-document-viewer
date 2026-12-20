@@ -27,7 +27,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Extract the current page into a separate PDF
 - Merge another PDF into the current document
 - Split the document after the current page into two PDFs
-- Fill AcroForm text fields and save regenerated appearances
+- Fill AcroForm text, checkbox, radio, and choice fields and save regenerated appearances
 - Tabbed documents with switching and closing
 - Recent Documents window
 - Thumbnails and PDF outline sidebar

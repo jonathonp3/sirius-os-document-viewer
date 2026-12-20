@@ -9,7 +9,9 @@ use lopdf::{
     Document as LopdfDocument, IncrementalDocument, Object, ObjectId, Stream, decode_text_string,
     dictionary,
 };
-use pdfer_forms::{FieldInput, PageSelection, PdfReaderCompat, PdfWriterCompat};
+use pdfer_forms::{
+    FieldInput, FieldValue, PageSelection, PdfReaderCompat, PdfWriterCompat, field_flags,
+};
 use stet_graphics::text::{text_lines, text_runs};
 use stet_pdf_reader::{LayerSet, PdfDocument, TextExtraction};
 
@@ -619,28 +621,62 @@ pub fn extract_notes(path: &Path) -> Vec<Vec<NoteAnnotation>> {
     result
 }
 
-#[derive(Clone, Debug)]
-pub struct TextFormField {
-    pub name: String,
-    pub value: String,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormFieldKind {
+    Text,
+    Checkbox,
+    Radio,
+    Choice,
+    Signature,
+    PushButton,
+    Unknown,
 }
 
-pub fn read_text_form_fields(path: &Path) -> Result<Vec<TextFormField>, String> {
+#[derive(Clone, Debug)]
+pub struct FormFieldInfo {
+    pub name: String,
+    pub kind: FormFieldKind,
+    pub value: String,
+    pub states: Vec<String>,
+}
+
+pub fn read_form_fields(path: &Path) -> Result<Vec<FormFieldInfo>, String> {
     let reader = PdfReaderCompat::load(path)
         .map_err(|error| format!("Could not read form fields: {error}"))?;
     let fields = reader
-        .get_form_text_fields(true)
-        .map_err(|error| format!("Could not inspect form fields: {error}"))?;
+        .get_fields()
+        .map_err(|error| format!("Could not inspect form fields: {error}"))?
+        .unwrap_or_default();
     Ok(fields
         .into_iter()
-        .map(|(name, value)| TextFormField {
-            name,
-            value: value.unwrap_or_default(),
+        .map(|(name, field)| {
+            let kind = match field.field_type.as_deref() {
+                Some("Tx") => FormFieldKind::Text,
+                Some("Btn") if field.flags & field_flags::PUSHBUTTON != 0 => {
+                    FormFieldKind::PushButton
+                }
+                Some("Btn") if field.flags & field_flags::RADIO != 0 => FormFieldKind::Radio,
+                Some("Btn") => FormFieldKind::Checkbox,
+                Some("Ch") => FormFieldKind::Choice,
+                Some("Sig") => FormFieldKind::Signature,
+                _ => FormFieldKind::Unknown,
+            };
+            let value = match field.value {
+                Some(FieldValue::Text(value)) | Some(FieldValue::Name(value)) => value,
+                Some(FieldValue::List(values)) => values.join(", "),
+                Some(FieldValue::Null) | None => String::new(),
+            };
+            FormFieldInfo {
+                name,
+                kind,
+                value,
+                states: field.states,
+            }
         })
         .collect())
 }
 
-pub fn fill_text_form_fields(path: &Path, values: &[(String, String)]) -> Result<(), String> {
+pub fn fill_form_fields(path: &Path, values: &[(String, String)]) -> Result<(), String> {
     let reader = PdfReaderCompat::load(path)
         .map_err(|error| format!("Could not read form fields: {error}"))?;
     let mut writer = PdfWriterCompat::from_reader(&reader);
@@ -1823,11 +1859,12 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("columba-pdf-form-test-{}.pdf", std::process::id()));
         write_test_form_pdf(&path);
-        let fields = read_text_form_fields(&path).unwrap();
+        let fields = read_form_fields(&path).unwrap();
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].name, "name");
-        fill_text_form_fields(&path, &[("name".to_string(), "Ada Lovelace".to_string())]).unwrap();
-        let fields = read_text_form_fields(&path).unwrap();
+        assert_eq!(fields[0].kind, FormFieldKind::Text);
+        fill_form_fields(&path, &[("name".to_string(), "Ada Lovelace".to_string())]).unwrap();
+        let fields = read_form_fields(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(fields[0].value, "Ada Lovelace");
     }

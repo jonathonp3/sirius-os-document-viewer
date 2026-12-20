@@ -270,6 +270,12 @@ impl PageSelection {
     }
 }
 
+enum FormControl {
+    Text(gtk::Entry),
+    Check(gtk::CheckButton),
+    Choice(gtk::DropDown, Vec<String>),
+}
+
 struct Document {
     path: PathBuf,
     key: String,
@@ -2335,7 +2341,7 @@ impl Viewer {
             };
             (document.path.clone(), document.current_page.get())
         };
-        let fields = match pdf::read_text_form_fields(&path) {
+        let fields = match pdf::read_form_fields(&path) {
             Ok(fields) => fields,
             Err(error) => {
                 self.status
@@ -2343,8 +2349,20 @@ impl Viewer {
                 return;
             }
         };
+        let fields: Vec<_> = fields
+            .into_iter()
+            .filter(|field| {
+                matches!(
+                    field.kind,
+                    pdf::FormFieldKind::Text
+                        | pdf::FormFieldKind::Checkbox
+                        | pdf::FormFieldKind::Radio
+                        | pdf::FormFieldKind::Choice
+                )
+            })
+            .collect();
         if fields.is_empty() {
-            self.status.set_text("No fillable text fields found");
+            self.status.set_text("No editable form fields found");
             return;
         }
         let window = adw::Window::builder()
@@ -2362,17 +2380,58 @@ impl Viewer {
         header.pack_end(&save);
         let page = adw::PreferencesPage::new();
         let group = adw::PreferencesGroup::new();
-        group.set_title("Text fields");
-        let mut entries = Vec::new();
+        group.set_title("Editable fields");
+        let mut controls: Vec<(String, FormControl)> = Vec::new();
         for field in fields {
             let row = adw::ActionRow::new();
             row.set_title(&field.name);
-            let entry = gtk::Entry::new();
-            entry.set_text(&field.value);
-            entry.set_width_chars(24);
-            row.add_suffix(&entry);
+            let control = match field.kind {
+                pdf::FormFieldKind::Text => {
+                    let entry = gtk::Entry::new();
+                    entry.set_text(&field.value);
+                    entry.set_width_chars(24);
+                    row.add_suffix(&entry);
+                    FormControl::Text(entry)
+                }
+                pdf::FormFieldKind::Checkbox => {
+                    let check = gtk::CheckButton::new();
+                    let active = !field.value.is_empty()
+                        && !field.value.eq_ignore_ascii_case("off")
+                        && !field.value.eq_ignore_ascii_case("false");
+                    check.set_active(active);
+                    row.add_suffix(&check);
+                    FormControl::Check(check)
+                }
+                pdf::FormFieldKind::Radio | pdf::FormFieldKind::Choice => {
+                    if field.states.is_empty() {
+                        let entry = gtk::Entry::new();
+                        entry.set_text(&field.value);
+                        entry.set_width_chars(24);
+                        row.add_suffix(&entry);
+                        FormControl::Text(entry)
+                    } else {
+                        let labels: Vec<&str> = field
+                            .states
+                            .iter()
+                            .map(|state| state.trim_start_matches('/'))
+                            .collect();
+                        let combo = gtk::DropDown::from_strings(&labels);
+                        let current = field.states.iter().position(|state| {
+                            state
+                                .trim_start_matches('/')
+                                .eq_ignore_ascii_case(field.value.trim_start_matches('/'))
+                        });
+                        if let Some(current) = current {
+                            combo.set_selected(current as u32);
+                        }
+                        row.add_suffix(&combo);
+                        FormControl::Choice(combo, field.states.clone())
+                    }
+                }
+                _ => continue,
+            };
             group.add(&row);
-            entries.push((field.name, entry));
+            controls.push((field.name, control));
         }
         page.add(&group);
         let toolbar = adw::ToolbarView::new();
@@ -2385,9 +2444,25 @@ impl Viewer {
         let window_clone = window.clone();
         let path_clone = path.clone();
         save.connect_clicked(move |_| {
-            let values: Vec<(String, String)> = entries
+            let values: Vec<(String, String)> = controls
                 .iter()
-                .map(|(name, entry)| (name.clone(), entry.text().trim().to_string()))
+                .map(|(name, control)| {
+                    let value = match control {
+                        FormControl::Text(entry) => entry.text().trim().to_string(),
+                        FormControl::Check(check) => {
+                            if check.is_active() {
+                                "true".to_string()
+                            } else {
+                                "false".to_string()
+                            }
+                        }
+                        FormControl::Choice(combo, states) => states
+                            .get(combo.selected() as usize)
+                            .cloned()
+                            .unwrap_or_default(),
+                    };
+                    (name.clone(), value)
+                })
                 .collect();
             window_clone.close();
             if let Some(viewer) = weak.upgrade() {
@@ -2404,7 +2479,7 @@ impl Viewer {
         page_index: usize,
         values: Vec<(String, String)>,
     ) {
-        match pdf::fill_text_form_fields(&path, &values) {
+        match pdf::fill_form_fields(&path, &values) {
             Ok(()) => {
                 self.reload_document(path, page_index);
                 self.status.set_text("Saved form fields");

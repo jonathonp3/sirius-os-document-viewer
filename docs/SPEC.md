@@ -115,8 +115,8 @@ page object identities, annotations, and inherited page attributes are
 preserved. The current page can be extracted to a new PDF through a save
 dialog, leaving the source document unchanged. Another PDF can be merged into
 the current document, and the document can be split after the current page into
-two PDFs in a chosen directory. AcroForm text fields can be edited in a
-dialog and saved with regenerated field appearances.
+two PDFs in a chosen directory. AcroForm text, checkbox, radio, and choice
+fields can be edited in a dialog and saved with regenerated field appearances.
 
 ## Packaging
 
