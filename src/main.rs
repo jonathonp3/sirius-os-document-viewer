@@ -42,6 +42,10 @@ struct PageSelection {
     note_opened: Rc<dyn Fn(String)>,
     text_box_mode: Rc<Cell<bool>>,
     text_box_finished: Rc<dyn Fn([f64; 4])>,
+    signature_mode: Rc<Cell<bool>>,
+    signature_finished: Rc<dyn Fn([f64; 4])>,
+    stamp_mode: Rc<Cell<bool>>,
+    stamp_finished: Rc<dyn Fn([f64; 4])>,
     anchor: Cell<Option<usize>>,
     focus: Cell<Option<usize>>,
     drag_start: Cell<(f64, f64)>,
@@ -189,6 +193,20 @@ impl PageSelection {
         [page_x, bottom, page_x + box_width, bottom + box_height]
     }
 
+    fn annotation_rect_at(&self, x: f64, y: f64, box_width: f64, box_height: f64) -> [f64; 4] {
+        let width = f64::from(self.area.width());
+        let height = f64::from(self.area.height());
+        if width <= 0.0 || height <= 0.0 {
+            return [0.0, 0.0, box_width, box_height];
+        }
+        let box_width = box_width.min(self.page_width);
+        let box_height = box_height.min(self.page_height);
+        let page_x = (x * self.page_width / width).clamp(0.0, self.page_width - box_width);
+        let page_y = self.page_height - y * self.page_height / height;
+        let bottom = (page_y - box_height).clamp(0.0, self.page_height - box_height);
+        [page_x, bottom, page_x + box_width, bottom + box_height]
+    }
+
     fn note_at(&self, x: f64, y: f64) -> Option<String> {
         let width = f64::from(self.area.width());
         let height = f64::from(self.area.height());
@@ -296,6 +314,8 @@ struct Viewer {
     ink_mode: Rc<Cell<bool>>,
     note_mode: Rc<Cell<bool>>,
     text_box_mode: Rc<Cell<bool>>,
+    signature_mode: Rc<Cell<bool>>,
+    stamp_mode: Rc<Cell<bool>>,
     sidebar_revealer: gtk::Revealer,
     sidebar_toggle: gtk::ToggleButton,
     thumbnails_list: gtk::ListBox,
@@ -431,11 +451,17 @@ fn build_ui(application: &adw::Application) {
     note_button.add_css_class("flat");
     let text_box_button = gtk::Button::with_label("Text Box");
     text_box_button.add_css_class("flat");
+    let signature_button = gtk::Button::with_label("Signature");
+    signature_button.add_css_class("flat");
+    let stamp_button = gtk::Button::with_label("Stamp");
+    stamp_button.add_css_class("flat");
     annotate_box.append(&highlight_button);
     annotate_box.append(&underline_button);
     annotate_box.append(&strikeout_button);
     annotate_box.append(&note_button);
     annotate_box.append(&text_box_button);
+    annotate_box.append(&signature_button);
+    annotate_box.append(&stamp_button);
     let annotate_popover = gtk::Popover::new();
     annotate_popover.set_child(Some(&annotate_box));
     annotate_button.set_popover(Some(&annotate_popover));
@@ -563,6 +589,8 @@ fn build_ui(application: &adw::Application) {
         ink_mode: Rc::new(Cell::new(false)),
         note_mode: Rc::new(Cell::new(false)),
         text_box_mode: Rc::new(Cell::new(false)),
+        signature_mode: Rc::new(Cell::new(false)),
+        stamp_mode: Rc::new(Cell::new(false)),
         sidebar_revealer,
         sidebar_toggle: sidebar_toggle.clone(),
         thumbnails_list: thumbnails_list.clone(),
@@ -599,6 +627,8 @@ fn build_ui(application: &adw::Application) {
             if active {
                 viewer.note_mode.set(false);
                 viewer.text_box_mode.set(false);
+                viewer.signature_mode.set(false);
+                viewer.stamp_mode.set(false);
                 viewer.status.set_text("Ink mode: drag on a page to draw");
             } else if viewer.status.text().starts_with("Ink mode:") {
                 viewer.status.set_text("Ink mode off");
@@ -691,6 +721,22 @@ fn build_ui(application: &adw::Application) {
         text_box_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.start_text_box_mode();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let signature_popover = annotate_popover.clone();
+    signature_button.connect_clicked(move |_| {
+        signature_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.start_signature_mode();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let stamp_popover = annotate_popover.clone();
+    stamp_button.connect_clicked(move |_| {
+        stamp_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.start_stamp_mode();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -787,6 +833,12 @@ fn build_ui(application: &adw::Application) {
                 } else if viewer.text_box_mode.get() {
                     viewer.text_box_mode.set(false);
                     viewer.status.set_text("Text box mode off");
+                } else if viewer.signature_mode.get() {
+                    viewer.signature_mode.set(false);
+                    viewer.status.set_text("Signature mode off");
+                } else if viewer.stamp_mode.get() {
+                    viewer.stamp_mode.set(false);
+                    viewer.status.set_text("Stamp mode off");
                 } else if viewer.ink_toggle.is_active() {
                     viewer.ink_toggle.set_active(false);
                 } else if viewer.window.is_fullscreen() {
@@ -1065,6 +1117,18 @@ impl Viewer {
                     viewer.prompt_text_box(index, rect);
                 }
             });
+            let weak_viewer = Rc::downgrade(self);
+            let signature_finished = Rc::new(move |rect: [f64; 4]| {
+                if let Some(viewer) = weak_viewer.upgrade() {
+                    viewer.prompt_signature(index, rect);
+                }
+            });
+            let weak_viewer = Rc::downgrade(self);
+            let stamp_finished = Rc::new(move |rect: [f64; 4]| {
+                if let Some(viewer) = weak_viewer.upgrade() {
+                    viewer.prompt_stamp(index, rect);
+                }
+            });
             let selection = Rc::new(PageSelection {
                 area: selection_area.clone(),
                 words,
@@ -1079,6 +1143,10 @@ impl Viewer {
                 note_opened,
                 text_box_mode: self.text_box_mode.clone(),
                 text_box_finished,
+                signature_mode: self.signature_mode.clone(),
+                signature_finished,
+                stamp_mode: self.stamp_mode.clone(),
+                stamp_finished,
                 anchor: Cell::new(None),
                 focus: Cell::new(None),
                 drag_start: Cell::new((0.0, 0.0)),
@@ -1105,6 +1173,18 @@ impl Viewer {
                         selection.text_box_mode.set(false);
                         let rect = selection.text_box_rect_at(x, y);
                         (selection.text_box_finished)(rect);
+                        return;
+                    }
+                    if selection.signature_mode.get() {
+                        selection.signature_mode.set(false);
+                        let rect = selection.annotation_rect_at(x, y, 280.0, 48.0);
+                        (selection.signature_finished)(rect);
+                        return;
+                    }
+                    if selection.stamp_mode.get() {
+                        selection.stamp_mode.set(false);
+                        let rect = selection.annotation_rect_at(x, y, 200.0, 60.0);
+                        (selection.stamp_finished)(rect);
                         return;
                     }
                     if selection.ink_mode.get() {
@@ -1975,6 +2055,8 @@ impl Viewer {
         }
         self.ink_toggle.set_active(false);
         self.text_box_mode.set(false);
+        self.signature_mode.set(false);
+        self.stamp_mode.set(false);
         self.note_mode.set(true);
         self.status.set_text("Click a page to place a sticky note");
     }
@@ -2065,6 +2147,8 @@ impl Viewer {
         }
         self.ink_toggle.set_active(false);
         self.note_mode.set(false);
+        self.signature_mode.set(false);
+        self.stamp_mode.set(false);
         self.text_box_mode.set(true);
         self.status.set_text("Click a page to place a text box");
     }
@@ -2135,6 +2219,151 @@ impl Viewer {
             Err(error) => {
                 self.status
                     .set_text(&format!("Could not save text box: {error}"));
+            }
+        }
+    }
+
+    fn start_signature_mode(self: &Rc<Self>) {
+        if self.documents.borrow().is_empty() {
+            self.status.set_text("Open a PDF first");
+            return;
+        }
+        self.ink_toggle.set_active(false);
+        self.note_mode.set(false);
+        self.text_box_mode.set(false);
+        self.stamp_mode.set(false);
+        self.signature_mode.set(true);
+        self.status.set_text("Click a page to place a signature");
+    }
+
+    fn start_stamp_mode(self: &Rc<Self>) {
+        if self.documents.borrow().is_empty() {
+            self.status.set_text("Open a PDF first");
+            return;
+        }
+        self.ink_toggle.set_active(false);
+        self.note_mode.set(false);
+        self.text_box_mode.set(false);
+        self.signature_mode.set(false);
+        self.stamp_mode.set(true);
+        self.status.set_text("Click a page to place a stamp");
+    }
+
+    fn prompt_one_line_text<F>(
+        self: &Rc<Self>,
+        title: &str,
+        action_label: &str,
+        placeholder: &str,
+        initial: &str,
+        callback: F,
+    ) where
+        F: Fn(&Rc<Self>, String) + 'static,
+    {
+        let window = adw::Window::builder()
+            .title(title)
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(420)
+            .default_height(160)
+            .build();
+        let header = adw::HeaderBar::new();
+        let cancel = gtk::Button::with_label("Cancel");
+        let add = gtk::Button::with_label(action_label);
+        add.add_css_class("suggested-action");
+        header.pack_start(&cancel);
+        header.pack_end(&add);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some(placeholder));
+        entry.set_text(initial);
+        entry.set_margin_top(18);
+        entry.set_margin_bottom(18);
+        entry.set_margin_start(18);
+        entry.set_margin_end(18);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&entry);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&content));
+        window.set_content(Some(&toolbar));
+        window.present();
+
+        let weak = Rc::downgrade(self);
+        let window_clone = window.clone();
+        let entry_clone = entry.clone();
+        add.connect_clicked(move |_| {
+            let text = entry_clone.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            window_clone.close();
+            if let Some(viewer) = weak.upgrade() {
+                callback(&viewer, text);
+            }
+        });
+        let window_clone = window.clone();
+        cancel.connect_clicked(move |_| window_clone.close());
+    }
+
+    fn prompt_signature(self: &Rc<Self>, page_index: usize, rect: [f64; 4]) {
+        self.prompt_one_line_text(
+            "Add Signature",
+            "Add Signature",
+            "Type your signature",
+            "",
+            move |viewer, text| {
+                viewer.save_signature(page_index, rect, &text);
+            },
+        );
+    }
+
+    fn prompt_stamp(self: &Rc<Self>, page_index: usize, rect: [f64; 4]) {
+        self.prompt_one_line_text(
+            "Add Stamp",
+            "Add Stamp",
+            "Stamp text",
+            "APPROVED",
+            move |viewer, text| {
+                viewer.save_stamp(page_index, rect, &text);
+            },
+        );
+    }
+
+    fn save_signature(self: &Rc<Self>, page_index: usize, rect: [f64; 4], contents: &str) {
+        let path = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                return;
+            };
+            document.path.clone()
+        };
+        match pdf::add_signature_annotation(&path, page_index, rect, contents, 18.0) {
+            Ok(()) => {
+                self.status.set_text("Signature saved to the PDF");
+                self.rerender_page(page_index);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not save signature: {error}"));
+            }
+        }
+    }
+
+    fn save_stamp(self: &Rc<Self>, page_index: usize, rect: [f64; 4], contents: &str) {
+        let path = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                return;
+            };
+            document.path.clone()
+        };
+        match pdf::add_stamp_annotation(&path, page_index, rect, contents, 16.0) {
+            Ok(()) => {
+                self.status.set_text("Stamp saved to the PDF");
+                self.rerender_page(page_index);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not save stamp: {error}"));
             }
         }
     }

@@ -729,6 +729,135 @@ pub fn add_text_box_annotation(
     save_incremental_annotation(path, page_id, incremental, annotation_id)
 }
 
+pub fn add_signature_annotation(
+    path: &Path,
+    page_index: usize,
+    rect: [f64; 4],
+    contents: &str,
+    font_size: f32,
+) -> Result<(), String> {
+    if contents.trim().is_empty() {
+        return Err("Type a signature first".to_string());
+    }
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for annotation: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("Incremental annotations are not supported for encrypted PDFs".to_string());
+    }
+    let page_id = incremental
+        .get_prev_documents()
+        .get_pages()
+        .get(&((page_index + 1) as u32))
+        .copied()
+        .ok_or_else(|| format!("Page {} does not exist", page_index + 1))?;
+
+    let width = rect[2] - rect[0];
+    let height = rect[3] - rect[1];
+    let baseline = (height - f64::from(font_size)) / 2.0;
+    let appearance = format!(
+        "q\n0.10 0.16 0.35 rg\nBT\n/F1 {font_size} Tf\n1 0 0 1 5 {baseline} Tm\n({}) Tj\nET\nQ\n",
+        escape_pdf_text(contents)
+    );
+    let appearance_id = incremental.new_document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![0.into(), 0.into(), width.into(), height.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type1",
+                        "BaseFont" => "Times-Italic",
+                    }
+                }
+            },
+        },
+        appearance.into_bytes(),
+    ));
+    let annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "FreeText",
+        "Rect" => vec![rect[0].into(), rect[1].into(), rect[2].into(), rect[3].into()],
+        "Contents" => Object::string_literal(contents),
+        "DA" => Object::string_literal(format!("/TiIt {font_size} Tf 0.1 0.16 0.35 rg")),
+        "F" => 4,
+        "P" => page_id,
+        "T" => Object::string_literal("Columba"),
+        "AP" => dictionary! { "N" => appearance_id },
+    };
+    let annotation_id = incremental.new_document.add_object(annotation);
+    save_incremental_annotation(path, page_id, incremental, annotation_id)
+}
+
+pub fn add_stamp_annotation(
+    path: &Path,
+    page_index: usize,
+    rect: [f64; 4],
+    contents: &str,
+    font_size: f32,
+) -> Result<(), String> {
+    if contents.trim().is_empty() {
+        return Err("Type stamp text first".to_string());
+    }
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for annotation: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("Incremental annotations are not supported for encrypted PDFs".to_string());
+    }
+    let page_id = incremental
+        .get_prev_documents()
+        .get_pages()
+        .get(&((page_index + 1) as u32))
+        .copied()
+        .ok_or_else(|| format!("Page {} does not exist", page_index + 1))?;
+
+    let width = rect[2] - rect[0];
+    let height = rect[3] - rect[1];
+    let text = contents.trim().to_uppercase();
+    let baseline = (height - f64::from(font_size)) / 2.0;
+    let appearance = format!(
+        "q\n0.82 0.10 0.10 RG\n2 w\n2 2 {} {} re S\n0.82 0.10 0.10 rg\nBT\n/F1 {font_size} Tf\n1 0 0 1 8 {baseline} Tm\n({}) Tj\nET\nQ\n",
+        (width - 4.0).max(0.0),
+        (height - 4.0).max(0.0),
+        escape_pdf_text(&text)
+    );
+    let appearance_id = incremental.new_document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![0.into(), 0.into(), width.into(), height.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type1",
+                        "BaseFont" => "Helvetica-Bold",
+                    }
+                }
+            },
+        },
+        appearance.into_bytes(),
+    ));
+    let annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![rect[0].into(), rect[1].into(), rect[2].into(), rect[3].into()],
+        "Contents" => Object::string_literal(text.as_str()),
+        "C" => vec![0.82.into(), 0.10.into(), 0.10.into()],
+        "F" => 4,
+        "P" => page_id,
+        "T" => Object::string_literal("Columba"),
+        "AP" => dictionary! { "N" => appearance_id },
+    };
+    let annotation_id = incremental.new_document.add_object(annotation);
+    save_incremental_annotation(path, page_id, incremental, annotation_id)
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -984,6 +1113,43 @@ mod tests {
         let annotations = loaded.get_page_annotations(first_page).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(annotations.len(), 1);
+    }
+
+    #[test]
+    fn saves_signature_and_stamp_annotations() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-signature-test-{}.pdf",
+            std::process::id()
+        ));
+        document.save(&path).unwrap();
+
+        add_signature_annotation(&path, 0, [20.0, 40.0, 300.0, 88.0], "Jonathon", 18.0).unwrap();
+        add_stamp_annotation(&path, 0, [320.0, 40.0, 520.0, 100.0], "APPROVED", 16.0).unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let first_page = loaded.page_iter().next().unwrap();
+        let annotations = loaded.get_page_annotations(first_page).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(annotations.len(), 2);
     }
 
     #[test]
