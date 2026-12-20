@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.siriusos.Columba</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Columba</name>
+  <summary>Native PDF document viewer for Sirius OS</summary>
+  <developer id="org.siriusos">
+    <name>Sirius OS</name>
+  </developer>
+  <description>
+    <p>Columba is the native document viewer for Sirius OS. It is a Rust GTK4 and libadwaita PDF reader with continuous scrolling, tabs, recent documents, thumbnails, outline navigation, text selection and copying, search, fullscreen reading, printing, and remembered reading positions.</p>
+  </description>
+  <launchable type="desktop-id">org.siriusos.Columba.desktop</launchable>
+  <provides>
+    <binary>columba</binary>
+  </provides>
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+  <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
+  <releases>
+    <release version="0.5.0" date="2026-12-20">
+      <description><p>Package Columba as a Gearlever-ready AppImage with bundled Poppler PDF tools, desktop integration, and update metadata.</p></description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Columba
+GenericName=Document Viewer
+Comment=Native PDF document viewer for Sirius OS
+Exec=columba %U
+Icon=org.siriusos.Columba
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.siriusos.Columba
+Categories=Office;Viewer;GTK;
+MimeType=application/pdf;application/x-pdf;
+Keywords=document;pdf;viewer;reader;bookmark;annotations;

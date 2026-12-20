@@ -68,7 +68,6 @@ deterministic. UI behavior must still be checked manually with a real PDF.
 - links, forms, annotations, signing, OCR
 - editing or saving
 - network access, cloud accounts, telemetry, or plugins
-- AppImage packaging
 
 ## Tabs and recent documents
 
@@ -90,6 +89,11 @@ Settings and About windows.
 Printing uses the GTK print dialog. PDF pages are rendered with Poppler and
 fitted to the printer page with margins.
 
+## Packaging
+
+CI builds and publishes `Columba-<version>.AppImage` with checksum and zsync
+assets for Gearlever.
+
 ## Later milestones
 
 After the PDF viewer is reliable:
@@ -97,8 +101,6 @@ After the PDF viewer is reliable:
 1. Image viewing (PNG/JPEG/WebP) if it belongs in Columba rather than Auriga.
 2. EPUB and/or OpenDocument/Office viewing, using a documented conversion
    boundary rather than ad-hoc parsing.
-3. Search, printing, page thumbnails, and continuous reading.
-4. AppImage and Gearlever releases under the same naming pattern as the other
-   Sirius apps.
+3. Annotations, forms, signing, OCR, and page organization.
 
 Any later format must be added to this spec before it is implemented.

@@ -4,7 +4,7 @@ Columba is the native document viewer for Sirius OS. It belongs to the same
 constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 (photos), and Pictor (video).
 
-**Status:** tabbed PDF reader with text selection, recent documents, sidebar, settings, and printing implemented.
+**Status:** packaged tabbed PDF reader with text selection, recent documents, sidebar, settings, printing, and Gearlever-ready AppImage releases.
 
 ## Implemented so far
 
@@ -26,18 +26,28 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Clear errors for missing files, unsupported encrypted PDFs, and missing Poppler tools
 - Unit tests for the PDF metadata parser
 
-PDF rendering uses `pdfinfo`, `pdftoppm`, and `pdftotext` from `poppler-utils`.
-That keeps the initial viewer small and avoids adding a second PDF parser to the
-app.
+PDF rendering uses `pdfinfo`, `pdftoppm`, `pdftotext`, and `pdftohtml` from
+`poppler-utils`. The AppImage bundles private copies of those tools and their
+libraries so normal installs do not depend on host Poppler tools.
+
+## Install
+
+Download the latest AppImage from the repository releases and open it with
+Gearlever:
+
+```text
+Columba-<version>.AppImage
+Columba-<version>.AppImage.sha256
+Columba-<version>.AppImage.zsync
+```
+
+CI builds and publishes these assets; the zsync file is used by Gearlever for
+updates.
 
 ## Still planned
 
-- Tabbed documents with switching and closing
-- Recent Documents window
-- Thumbnails and PDF outline sidebar
 - EPUB, Office/OpenDocument, and other formats
 - Annotations, forms, signing, OCR, and page organization
-- AppImage and Gearlever packaging
 
 ## Documentation
 

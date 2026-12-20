@@ -1801,7 +1801,7 @@ impl Viewer {
             .program_name("Columba")
             .version(env!("CARGO_PKG_VERSION"))
             .comments("Native PDF document viewer for Sirius OS")
-            .logo_icon_name("application-pdf")
+            .logo_icon_name("org.siriusos.Columba")
             .website("https://github.com/jonathonp3/sirius-os-document-viewer")
             .license_type(gtk::License::MitX11)
             .build();

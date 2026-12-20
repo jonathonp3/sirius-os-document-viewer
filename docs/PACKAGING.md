@@ -1,8 +1,6 @@
-# Packaging plan
+# Packaging
 
-No AppImage is produced during initial setup.
-
-When the viewer is ready, follow the Sirius OS release pattern:
+Columba is built and published as a Sirius OS AppImage by CI.
 
 ```text
 Columba-<version>.AppImage
@@ -14,7 +12,9 @@ Columba-<version>.AppImage.zsync
 - Desktop entry: `packaging/org.siriusos.Columba.desktop`
 - Metadata: `packaging/org.siriusos.Columba.metainfo.xml`
 - Release feed: `latest` tag, matching Vela, Sagitta, Auriga, and Pictor
-- Packaging must account for the `pdfinfo` and `pdftoppm` utilities, either by
-  bundling them or by declaring the required runtime package explicitly.
+- The AppImage bundles private `pdfinfo`, `pdftoppm`, `pdftotext`, and
+  `pdftohtml` helpers plus their libraries under
+  `usr/lib/columba/poppler/`; wrappers keep those libraries isolated from the
+  host GTK stack.
 - Do not build or copy AppImages locally; CI builds and publishes them.
 - Gearlever is the intended installation/update path for users.
