@@ -36,6 +36,10 @@ struct PageSelection {
     ink_mode: Rc<Cell<bool>>,
     ink_path: RefCell<Vec<(f64, f64)>>,
     ink_finished: Rc<dyn Fn(Vec<[f64; 2]>)>,
+    note_mode: Rc<Cell<bool>>,
+    note_finished: Rc<dyn Fn([f64; 4])>,
+    notes: Rc<RefCell<Vec<pdf::NoteAnnotation>>>,
+    note_opened: Rc<dyn Fn(String)>,
     anchor: Cell<Option<usize>>,
     focus: Cell<Option<usize>>,
     drag_start: Cell<(f64, f64)>,
@@ -157,6 +161,44 @@ impl PageSelection {
         }
     }
 
+    fn note_rect_at(&self, x: f64, y: f64) -> [f64; 4] {
+        let width = f64::from(self.area.width());
+        let height = f64::from(self.area.height());
+        if width <= 0.0 || height <= 0.0 {
+            return [0.0, 0.0, 24.0, 24.0];
+        }
+        let page_x = (x * self.page_width / width).clamp(0.0, (self.page_width - 24.0).max(0.0));
+        let page_y = self.page_height - y * self.page_height / height;
+        let bottom = (page_y - 24.0).clamp(0.0, (self.page_height - 24.0).max(0.0));
+        [page_x, bottom, page_x + 24.0, bottom + 24.0]
+    }
+
+    fn note_at(&self, x: f64, y: f64) -> Option<String> {
+        let width = f64::from(self.area.width());
+        let height = f64::from(self.area.height());
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let page_x = x * self.page_width / width;
+        let page_y = self.page_height - y * self.page_height / height;
+        self.notes
+            .borrow()
+            .iter()
+            .find(|note| {
+                page_x >= note.rect[0]
+                    && page_x <= note.rect[2]
+                    && page_y >= note.rect[1]
+                    && page_y <= note.rect[3]
+            })
+            .map(|note| note.contents.clone())
+    }
+
+    fn add_note(&self, rect: [f64; 4], contents: String) {
+        self.notes
+            .borrow_mut()
+            .push(pdf::NoteAnnotation { rect, contents });
+    }
+
     fn draw(&self, cr: &gtk::cairo::Context, width: i32, height: i32) {
         let scale_x = f64::from(width) / self.page_width;
         let scale_y = f64::from(height) / self.page_height;
@@ -236,6 +278,7 @@ struct Viewer {
     search_entry: gtk::SearchEntry,
     ink_toggle: gtk::ToggleButton,
     ink_mode: Rc<Cell<bool>>,
+    note_mode: Rc<Cell<bool>>,
     sidebar_revealer: gtk::Revealer,
     sidebar_toggle: gtk::ToggleButton,
     thumbnails_list: gtk::ListBox,
@@ -367,9 +410,12 @@ fn build_ui(application: &adw::Application) {
     underline_button.add_css_class("flat");
     let strikeout_button = gtk::Button::with_label("Strikeout");
     strikeout_button.add_css_class("flat");
+    let note_button = gtk::Button::with_label("Sticky Note");
+    note_button.add_css_class("flat");
     annotate_box.append(&highlight_button);
     annotate_box.append(&underline_button);
     annotate_box.append(&strikeout_button);
+    annotate_box.append(&note_button);
     let annotate_popover = gtk::Popover::new();
     annotate_popover.set_child(Some(&annotate_box));
     annotate_button.set_popover(Some(&annotate_popover));
@@ -495,6 +541,7 @@ fn build_ui(application: &adw::Application) {
         search_entry: search_entry.clone(),
         ink_toggle: ink_toggle.clone(),
         ink_mode: Rc::new(Cell::new(false)),
+        note_mode: Rc::new(Cell::new(false)),
         sidebar_revealer,
         sidebar_toggle: sidebar_toggle.clone(),
         thumbnails_list: thumbnails_list.clone(),
@@ -529,6 +576,7 @@ fn build_ui(application: &adw::Application) {
             let active = toggle.is_active();
             viewer.ink_mode.set(active);
             if active {
+                viewer.note_mode.set(false);
                 viewer.status.set_text("Ink mode: drag on a page to draw");
             } else if viewer.status.text().starts_with("Ink mode:") {
                 viewer.status.set_text("Ink mode off");
@@ -605,6 +653,14 @@ fn build_ui(application: &adw::Application) {
         strikeout_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.annotate_selection(pdf::MarkupKind::Strikeout);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let note_popover = annotate_popover.clone();
+    note_button.connect_clicked(move |_| {
+        note_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.start_note_mode();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -695,7 +751,10 @@ fn build_ui(application: &adw::Application) {
         };
         match key {
             gtk::gdk::Key::Escape => {
-                if viewer.ink_toggle.is_active() {
+                if viewer.note_mode.get() {
+                    viewer.note_mode.set(false);
+                    viewer.status.set_text("Note mode off");
+                } else if viewer.ink_toggle.is_active() {
                     viewer.ink_toggle.set_active(false);
                 } else if viewer.window.is_fullscreen() {
                     viewer.window.unfullscreen();
@@ -920,6 +979,7 @@ impl Viewer {
         let outline = pdf::extract_outline(&path);
         let text_layout = pdf::extract_text_layout(&path);
         let page_texts = text_layout.page_texts();
+        let notes = pdf::extract_notes(&path);
         let target_width = self.page_target_width();
         let page_height = ((target_width as f64) * info.aspect).round().max(120.0) as i32;
         let thumbnail_height = (160.0 * info.aspect).round().max(60.0) as i32;
@@ -954,6 +1014,18 @@ impl Viewer {
                     viewer.save_ink(index, points);
                 }
             });
+            let weak_viewer = Rc::downgrade(self);
+            let note_finished = Rc::new(move |rect: [f64; 4]| {
+                if let Some(viewer) = weak_viewer.upgrade() {
+                    viewer.prompt_note(index, rect);
+                }
+            });
+            let weak_viewer = Rc::downgrade(self);
+            let note_opened = Rc::new(move |contents: String| {
+                if let Some(viewer) = weak_viewer.upgrade() {
+                    viewer.show_note(contents);
+                }
+            });
             let selection = Rc::new(PageSelection {
                 area: selection_area.clone(),
                 words,
@@ -962,6 +1034,10 @@ impl Viewer {
                 ink_mode: self.ink_mode.clone(),
                 ink_path: RefCell::new(Vec::new()),
                 ink_finished,
+                note_mode: self.note_mode.clone(),
+                note_finished,
+                notes: Rc::new(RefCell::new(notes.get(index).cloned().unwrap_or_default())),
+                note_opened,
                 anchor: Cell::new(None),
                 focus: Cell::new(None),
                 drag_start: Cell::new((0.0, 0.0)),
@@ -978,10 +1054,20 @@ impl Viewer {
             gesture.connect_drag_begin(move |_, x, y| {
                 if let Some(selection) = weak_selection.upgrade() {
                     selection.drag_start.set((x, y));
+                    if selection.note_mode.get() {
+                        selection.note_mode.set(false);
+                        let rect = selection.note_rect_at(x, y);
+                        (selection.note_finished)(rect);
+                        return;
+                    }
                     if selection.ink_mode.get() {
                         selection.ink_path.borrow_mut().clear();
                         selection.ink_path.borrow_mut().push((x, y));
                         selection.area.queue_draw();
+                        return;
+                    }
+                    if let Some(contents) = selection.note_at(x, y) {
+                        (selection.note_opened)(contents);
                         return;
                     }
                     selection.anchor.set(None);
@@ -1833,6 +1919,127 @@ impl Viewer {
                     .set_text(&format!("Could not save ink: {error}"));
             }
         }
+    }
+
+    fn start_note_mode(self: &Rc<Self>) {
+        if self.documents.borrow().is_empty() {
+            self.status.set_text("Open a PDF first");
+            return;
+        }
+        self.ink_toggle.set_active(false);
+        self.note_mode.set(true);
+        self.status.set_text("Click a page to place a sticky note");
+    }
+
+    fn prompt_note(self: &Rc<Self>, page_index: usize, rect: [f64; 4]) {
+        let window = adw::Window::builder()
+            .title("Add Sticky Note")
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(480)
+            .default_height(280)
+            .build();
+        let header = adw::HeaderBar::new();
+        let cancel = gtk::Button::with_label("Cancel");
+        let add = gtk::Button::with_label("Add Note");
+        add.add_css_class("suggested-action");
+        header.pack_start(&cancel);
+        header.pack_end(&add);
+        let text_view = gtk::TextView::new();
+        text_view.set_wrap_mode(gtk::WrapMode::WordChar);
+        text_view.set_top_margin(12);
+        text_view.set_bottom_margin(12);
+        text_view.set_left_margin(12);
+        text_view.set_right_margin(12);
+        let scrolled = gtk::ScrolledWindow::new();
+        scrolled.set_child(Some(&text_view));
+        scrolled.set_vexpand(true);
+        scrolled.add_css_class("card");
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&scrolled));
+        window.set_content(Some(&toolbar));
+        window.present();
+
+        let weak = Rc::downgrade(self);
+        let window_clone = window.clone();
+        add.connect_clicked(move |_| {
+            let buffer = text_view.buffer();
+            let text = buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                return;
+            }
+            window_clone.close();
+            if let Some(viewer) = weak.upgrade() {
+                viewer.save_note(page_index, rect, &text);
+            }
+        });
+        let window_clone = window.clone();
+        cancel.connect_clicked(move |_| window_clone.close());
+    }
+
+    fn save_note(self: &Rc<Self>, page_index: usize, rect: [f64; 4], contents: &str) {
+        let (path, selection) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                return;
+            };
+            (
+                document.path.clone(),
+                document
+                    .pages
+                    .get(page_index)
+                    .map(|page| page.selection.clone()),
+            )
+        };
+        match pdf::add_note_annotation(&path, page_index, rect, contents) {
+            Ok(()) => {
+                if let Some(selection) = selection {
+                    selection.add_note(rect, contents.to_string());
+                }
+                self.status.set_text("Sticky note saved to the PDF");
+                self.rerender_page(page_index);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not save sticky note: {error}"));
+            }
+        }
+    }
+
+    fn show_note(self: &Rc<Self>, contents: String) {
+        let window = adw::Window::builder()
+            .title("Sticky Note")
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(420)
+            .default_height(240)
+            .build();
+        let header = adw::HeaderBar::new();
+        let close = gtk::Button::with_label("Close");
+        header.pack_end(&close);
+        let label = gtk::Label::new(Some(&contents));
+        label.set_wrap(true);
+        label.set_selectable(true);
+        label.set_xalign(0.0);
+        label.set_halign(gtk::Align::Start);
+        label.set_margin_top(18);
+        label.set_margin_bottom(18);
+        label.set_margin_start(18);
+        label.set_margin_end(18);
+        let scrolled = gtk::ScrolledWindow::new();
+        scrolled.set_child(Some(&label));
+        scrolled.set_vexpand(true);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&scrolled));
+        window.set_content(Some(&toolbar));
+        window.present();
+        let window_clone = window.clone();
+        close.connect_clicked(move |_| window_clone.close());
     }
 
     fn print_current(self: &Rc<Self>) {

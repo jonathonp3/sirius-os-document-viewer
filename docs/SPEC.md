@@ -93,9 +93,12 @@ fitted to the printer page with margins.
 Highlight, underline, and strikeout can be applied to a text selection and
 saved with an incremental PDF update. Freehand ink is drawn by dragging in ink
 mode and saved as an Ink annotation with its stroke list and appearance
-stream. The Rust backend writes the annotation geometry and appearance data,
-including the selected text as markup annotation contents. Existing PDF
-objects are preserved.
+stream. Sticky notes are placed by clicking a page, composed in a text window,
+and saved as Text annotations with their contents and a rendered note icon.
+Existing notes and their contents are read back for click-to-view in Columba.
+The Rust backend writes the annotation geometry and appearance data, including
+the selected text as markup annotation contents. Existing PDF objects are
+preserved.
 
 ## Packaging
 

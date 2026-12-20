@@ -4,7 +4,10 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
-use lopdf::{Document as LopdfDocument, IncrementalDocument, Object, ObjectId, Stream, dictionary};
+use lopdf::{
+    Document as LopdfDocument, IncrementalDocument, Object, ObjectId, Stream, decode_text_string,
+    dictionary,
+};
 use stet_graphics::text::{text_lines, text_runs};
 use stet_pdf_reader::{LayerSet, PdfDocument, TextExtraction};
 
@@ -497,6 +500,123 @@ pub fn add_ink_annotation(
     save_incremental_annotation(path, page_id, incremental, annotation_id)
 }
 
+pub fn add_note_annotation(
+    path: &Path,
+    page_index: usize,
+    rect: [f64; 4],
+    contents: &str,
+) -> Result<(), String> {
+    if contents.trim().is_empty() {
+        return Err("Write some note text first".to_string());
+    }
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for annotation: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("Incremental annotations are not supported for encrypted PDFs".to_string());
+    }
+    let page_id = incremental
+        .get_prev_documents()
+        .get_pages()
+        .get(&((page_index + 1) as u32))
+        .copied()
+        .ok_or_else(|| format!("Page {} does not exist", page_index + 1))?;
+
+    let appearance = "q
+0.98 0.85 0.45 rg
+0 0 24 24 re
+f
+0.55 0.42 0.1 RG
+1 w
+0 0 24 24 re
+S
+5 17 m 19 17 l S
+5 13 m 19 13 l S
+5 9 m 15 9 l S
+Q
+";
+    let appearance_id = incremental.new_document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![0.into(), 0.into(), 24.into(), 24.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! {},
+        },
+        appearance.as_bytes().to_vec(),
+    ));
+    let annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Name" => "Note",
+        "Rect" => vec![
+            rect[0].into(),
+            rect[1].into(),
+            rect[2].into(),
+            rect[3].into(),
+        ],
+        "C" => vec![0.98.into(), 0.85.into(), 0.45.into()],
+        "F" => 4,
+        "P" => page_id,
+        "T" => Object::string_literal("Columba"),
+        "Contents" => Object::string_literal(contents),
+        "AP" => dictionary! { "N" => appearance_id },
+    };
+    let annotation_id = incremental.new_document.add_object(annotation);
+    save_incremental_annotation(path, page_id, incremental, annotation_id)
+}
+
+#[derive(Clone, Debug)]
+pub struct NoteAnnotation {
+    pub rect: [f64; 4],
+    pub contents: String,
+}
+
+pub fn extract_notes(path: &Path) -> Vec<Vec<NoteAnnotation>> {
+    let Ok(document) = LopdfDocument::load(path) else {
+        return Vec::new();
+    };
+    let pages = document.get_pages();
+    let mut result = vec![Vec::new(); pages.len()];
+    for (page_number, page_id) in pages {
+        let Ok(annotations) = document.get_page_annotations(page_id) else {
+            continue;
+        };
+        for annotation in annotations {
+            if !annotation
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name == b"Text")
+            {
+                continue;
+            }
+            let Ok(contents) = annotation.get(b"Contents").and_then(decode_text_string) else {
+                continue;
+            };
+            let Ok(rect) = annotation.get(b"Rect").and_then(Object::as_array) else {
+                continue;
+            };
+            if rect.len() < 4 {
+                continue;
+            }
+            let values: Vec<f64> = rect
+                .iter()
+                .filter_map(|value| value.as_float_f64().ok())
+                .collect();
+            if values.len() < 4 {
+                continue;
+            }
+            if let Some(notes) = result.get_mut(page_number.saturating_sub(1) as usize) {
+                notes.push(NoteAnnotation {
+                    rect: [values[0], values[1], values[2], values[3]],
+                    contents,
+                });
+            }
+        }
+    }
+    result
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -681,6 +801,41 @@ mod tests {
         let annotations = loaded.get_page_annotations(first_page).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(annotations.len(), 1);
+    }
+
+    #[test]
+    fn saves_and_reads_note_annotation() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path =
+            std::env::temp_dir().join(format!("columba-pdf-note-test-{}.pdf", std::process::id()));
+        document.save(&path).unwrap();
+
+        add_note_annotation(&path, 0, [50.0, 60.0, 74.0, 84.0], "Remember this").unwrap();
+        let notes = extract_notes(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].len(), 1);
+        assert_eq!(notes[0][0].contents, "Remember this");
+        assert_eq!(notes[0][0].rect, [50.0, 60.0, 74.0, 84.0]);
     }
 
     #[test]
