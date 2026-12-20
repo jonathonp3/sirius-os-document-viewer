@@ -771,9 +771,9 @@ impl Viewer {
                 .set_text(&format!("Could not create render cache: {error}"));
             return;
         }
-        let page_texts = pdf::extract_page_texts(&path);
         let outline = pdf::extract_outline(&path);
         let text_layout = pdf::extract_text_layout(&path);
+        let page_texts = text_layout.page_texts();
         let target_width = self.page_target_width();
         let page_height = ((target_width as f64) * info.aspect).round().max(120.0) as i32;
         let thumbnail_height = (160.0 * info.aspect).round().max(60.0) as i32;

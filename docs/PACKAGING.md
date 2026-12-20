@@ -12,8 +12,7 @@ Columba-<version>.AppImage.zsync
 - Desktop entry: `packaging/org.siriusos.Columba.desktop`
 - Metadata: `packaging/org.siriusos.Columba.metainfo.xml`
 - Release feed: `latest` tag, matching Vela, Sagitta, Auriga, and Pictor
-- The AppImage bundles private `pdftoppm` and `pdftotext` helpers plus their
-  libraries under `usr/lib/columba/poppler/`; wrappers keep those libraries
-  isolated from the host GTK stack. PDF structure and outlines use `lopdf`.
+- The AppImage has no PDF helper binaries or Poppler dependency; PDF work is
+  handled by the Rust crates `lopdf`, `hayro`, and `stet-pdf-reader`.
 - Do not build or copy AppImages locally; CI builds and publishes them.
 - Gearlever is the intended installation/update path for users.

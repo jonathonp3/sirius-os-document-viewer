@@ -14,54 +14,13 @@ trap 'rm -rf "$APPDIR"' EXIT
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
   "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
-  "$APPDIR/usr/share/metainfo" \
-  "$APPDIR/usr/lib/columba/poppler/bin" \
-  "$APPDIR/usr/lib/columba/poppler/lib"
+  "$APPDIR/usr/share/metainfo"
 
 install -m755 "$TARGET/release/$APP" "$APPDIR/usr/bin/$APP"
 install -m644 "$ROOT/packaging/$APP_ID.desktop" "$APPDIR/usr/share/applications/$APP_ID.desktop"
 install -m644 "$ROOT/packaging/$APP_ID.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 install -m644 "$ROOT/packaging/$APP_ID.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/$APP_ID.png"
 install -m644 "$ROOT/packaging/$APP_ID.metainfo.xml" "$APPDIR/usr/share/metainfo/$APP_ID.metainfo.xml"
-
-# Bundle the Poppler CLI tools privately, with their own library directory.
-# The wrappers only set LD_LIBRARY_PATH for the helper process, so the bundled
-# libraries cannot interfere with the host GTK/libadwaita stack.
-POPPLER_DIR="$APPDIR/usr/lib/columba/poppler"
-TOOLS=(pdftoppm pdftotext)
-LIB_LIST=$(mktemp)
-for tool in "${TOOLS[@]}"; do
-  src=$(command -v "$tool" || true)
-  if [ -z "$src" ] || [ ! -x "$src" ]; then
-    echo "Missing required helper: $tool (install poppler-utils)" >&2
-    exit 1
-  fi
-  install -m755 "$src" "$POPPLER_DIR/bin/$tool"
-  ldd "$src" | awk '/=> \// {print $3}' >> "$LIB_LIST"
-  cat > "$APPDIR/usr/bin/$tool" <<WRAPPER
-#!/bin/sh
-if [ -n "\${APPDIR:-}" ]; then
-  POPPLER="\$APPDIR/usr/lib/columba/poppler"
-else
-  HERE=\$(dirname "\$(readlink -f "\$0")")
-  POPPLER="\$HERE/../lib/columba/poppler"
-fi
-LD_LIBRARY_PATH="\$POPPLER/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" exec "\$POPPLER/bin/$tool" "\$@"
-WRAPPER
-  chmod 755 "$APPDIR/usr/bin/$tool"
-done
-
-sort -u "$LIB_LIST" | while IFS= read -r lib; do
-  base=$(basename "$lib")
-  case "$base" in
-    libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libresolv.so.*|libutil.so.*|ld-linux*) continue ;;
-  esac
-  install -Dm755 "$(readlink -f "$lib")" "$POPPLER_DIR/lib/$base"
-done
-rm -f "$LIB_LIST"
-
-# Catch broken bundling before the AppImage is assembled.
-"$APPDIR/usr/bin/pdftoppm" -v >/dev/null
 
 cp "$APPDIR/usr/share/applications/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
 cp "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg" "$APPDIR/$APP_ID.svg"

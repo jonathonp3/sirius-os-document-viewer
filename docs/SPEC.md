@@ -10,7 +10,7 @@
 | Binary/package | `columba` |
 | Runtime | Rust 2024, GTK 4, libadwaita |
 | Initial document format | PDF |
-| Initial PDF backend | `lopdf` (structure/outlines) + `poppler-utils` (`pdftoppm`, `pdftotext`) |
+| PDF backend | Pure Rust: `lopdf`, `hayro`, `stet-pdf-reader` |
 
 Columba is a viewer. It does not edit, annotate, sign, convert, or sync files.
 
@@ -22,8 +22,7 @@ Columba is a viewer. It does not edit, annotate, sign, convert, or sync files.
 - **Open** button and `Ctrl+O` use a GTK file dialog filtered to PDFs.
 - A missing, unreadable, or malformed PDF produces a clear error without
   crashing or leaving a half-rendered page.
-- If `pdftoppm` or `pdftotext` is unavailable, explain that `poppler-utils`
-  is required for rendering/text extraction.
+- Report parse or rendering errors clearly without crashing.
 
 ### Display
 
