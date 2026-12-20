@@ -438,6 +438,8 @@ fn build_ui(application: &adw::Application) {
     move_page_up_button.add_css_class("flat");
     let move_page_down_button = gtk::Button::with_label("Move Page Down");
     move_page_down_button.add_css_class("flat");
+    let extract_page_button = gtk::Button::with_label("Extract Current Page…");
+    extract_page_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
     menu_box.append(&rotate_page_right_button);
     menu_box.append(&rotate_page_left_button);
@@ -445,6 +447,7 @@ fn build_ui(application: &adw::Application) {
     menu_box.append(&delete_page_button);
     menu_box.append(&move_page_up_button);
     menu_box.append(&move_page_down_button);
+    menu_box.append(&extract_page_button);
     let recent_button = gtk::Button::with_label("Recent Documents");
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
@@ -723,6 +726,14 @@ fn build_ui(application: &adw::Application) {
         move_down_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.move_active_page(1);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let extract_popover = menu_popover.clone();
+    extract_page_button.connect_clicked(move |_| {
+        extract_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.extract_current_page();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -2143,6 +2154,49 @@ impl Viewer {
                     .set_text(&format!("Could not move page: {error}"));
             }
         }
+    }
+
+    fn extract_current_page(self: &Rc<Self>) {
+        let (path, page_index) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (document.path.clone(), document.current_page.get())
+        };
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title("Extract Current Page");
+        dialog.set_modal(true);
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document".to_string());
+        dialog.set_initial_name(Some(&format!("{stem}-page-{}.pdf", page_index + 1)));
+        if let Some(parent) = path.parent() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(parent)));
+        }
+        let weak = Rc::downgrade(self);
+        let window = self.window.clone();
+        glib::spawn_future_local(async move {
+            let Ok(file) = dialog.save_future(Some(&window)).await else {
+                return;
+            };
+            let Some(output) = file.path() else {
+                return;
+            };
+            let Some(viewer) = weak.upgrade() else {
+                return;
+            };
+            match pdf::extract_page(&path, page_index, &output) {
+                Ok(()) => viewer
+                    .status
+                    .set_text(&format!("Extracted page to {}", output.display())),
+                Err(error) => viewer
+                    .status
+                    .set_text(&format!("Could not extract page: {error}")),
+            }
+        });
     }
 
     fn copy_selected_text(self: &Rc<Self>) {

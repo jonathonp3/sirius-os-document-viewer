@@ -112,7 +112,8 @@ orientation. The current page can be deleted after confirmation; page-tree
 references and unreferenced objects are cleaned up before the document
 reloads. Pages can also be moved up or down; the page tree is rebuilt while
 page object identities, annotations, and inherited page attributes are
-preserved.
+preserved. The current page can be extracted to a new PDF through a save
+dialog, leaving the source document unchanged.
 
 ## Packaging
 

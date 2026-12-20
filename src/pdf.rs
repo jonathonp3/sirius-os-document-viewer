@@ -1028,6 +1028,49 @@ pub fn move_page(path: &Path, from_index: usize, to_index: usize) -> Result<(), 
     Ok(())
 }
 
+pub fn extract_page(path: &Path, page_index: usize, output: &Path) -> Result<(), String> {
+    if path == output {
+        return Err("Choose a different output file".to_string());
+    }
+    let mut document = LopdfDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for extraction: {error}"))?;
+    if document.is_encrypted() {
+        return Err("Page extraction is not supported for encrypted PDFs".to_string());
+    }
+    let page_count = document.get_pages().len();
+    if page_index >= page_count {
+        return Err(format!("Page {} does not exist", page_index + 1));
+    }
+    let keep = (page_index + 1) as u32;
+    let mut remove: Vec<u32> = (1..=page_count as u32)
+        .filter(|page| *page != keep)
+        .collect();
+    remove.sort_unstable_by(|left, right| right.cmp(left));
+    for page in remove {
+        document.delete_pages(&[page]);
+    }
+    document.prune_objects();
+    document.renumber_objects();
+
+    let temporary = output.with_file_name(format!(
+        ".{}.columba-extract-{}.pdf",
+        output
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "page.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = document.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save extracted page: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, output) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not write extracted page: {error}"));
+    }
+    Ok(())
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -1441,6 +1484,55 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(pages.get(&1), Some(&second));
         assert_eq!(pages.get(&2), Some(&first));
+    }
+
+    #[test]
+    fn extracts_one_page_to_a_new_pdf() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let first = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        let second = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        let third = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![first.into(), second.into(), third.into()],
+                "Count" => 3,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-extract-test-{}.pdf",
+            std::process::id()
+        ));
+        let output = std::env::temp_dir().join(format!(
+            "columba-pdf-extract-output-{}.pdf",
+            std::process::id()
+        ));
+        document.save(&path).unwrap();
+
+        extract_page(&path, 1, &output).unwrap();
+        let original = LopdfDocument::load(&path).unwrap();
+        let extracted = LopdfDocument::load(&output).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&output);
+        assert_eq!(original.get_pages().len(), 3);
+        assert_eq!(extracted.get_pages().len(), 1);
     }
 
     #[test]
