@@ -168,6 +168,10 @@ struct Viewer {
     printing: Cell<bool>,
 }
 
+thread_local! {
+    static CURRENT_VIEWER: RefCell<Option<Rc<Viewer>>> = const { RefCell::new(None) };
+}
+
 fn main() -> glib::ExitCode {
     if std::env::args().any(|argument| argument == "--version") {
         println!("columba {}", env!("CARGO_PKG_VERSION"));
@@ -394,6 +398,7 @@ fn build_ui(application: &adw::Application) {
         generation: Cell::new(0),
         printing: Cell::new(false),
     });
+    CURRENT_VIEWER.with(|slot| *slot.borrow_mut() = Some(viewer.clone()));
 
     let weak = Rc::downgrade(&viewer);
     open_button.connect_clicked(move |_| {
@@ -649,6 +654,7 @@ fn build_ui(application: &adw::Application) {
             viewer.save_position();
             viewer.cleanup_render_cache();
         }
+        CURRENT_VIEWER.with(|slot| *slot.borrow_mut() = None);
         glib::Propagation::Proceed
     });
 
