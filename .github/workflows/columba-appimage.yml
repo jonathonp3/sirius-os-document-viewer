@@ -46,7 +46,6 @@ jobs:
         run: |
           ./dist/Columba-*.AppImage --appimage-extract-and-run --version
           ./dist/Columba-*.AppImage --appimage-extract
-          ./squashfs-root/usr/bin/pdfinfo -v >/dev/null
           ./squashfs-root/usr/bin/pdftoppm -v >/dev/null
 
       - name: Checksums

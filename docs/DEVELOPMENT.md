@@ -29,6 +29,6 @@ opening, page rendering, zoom, keyboard navigation, and error states.
 - Keep PDF commands isolated in one module so a future native backend can
   replace them.
 - Keep GTK widgets on the main thread; do page rendering on a worker thread.
-- Do not block the GTK main loop while waiting for `pdfinfo` or `pdftoppm`.
+- Do not block the GTK main loop while waiting for `pdftoppm` or `pdftotext`.
 - Do not write into the source PDF's directory.
 - Do not add features outside [SPEC.md](SPEC.md) without changing the spec first.

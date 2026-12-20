@@ -28,7 +28,7 @@ install -m644 "$ROOT/packaging/$APP_ID.metainfo.xml" "$APPDIR/usr/share/metainfo
 # The wrappers only set LD_LIBRARY_PATH for the helper process, so the bundled
 # libraries cannot interfere with the host GTK/libadwaita stack.
 POPPLER_DIR="$APPDIR/usr/lib/columba/poppler"
-TOOLS=(pdfinfo pdftoppm pdftotext pdftohtml)
+TOOLS=(pdftoppm pdftotext)
 LIB_LIST=$(mktemp)
 for tool in "${TOOLS[@]}"; do
   src=$(command -v "$tool" || true)
@@ -61,7 +61,6 @@ done
 rm -f "$LIB_LIST"
 
 # Catch broken bundling before the AppImage is assembled.
-"$APPDIR/usr/bin/pdfinfo" -v >/dev/null
 "$APPDIR/usr/bin/pdftoppm" -v >/dev/null
 
 cp "$APPDIR/usr/share/applications/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"

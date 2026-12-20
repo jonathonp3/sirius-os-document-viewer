@@ -25,9 +25,11 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Print via the GTK print dialog and Ctrl+P
 - Remembers the last read page per document
 - Clear errors for missing files, unsupported encrypted PDFs, and missing Poppler tools
-- Unit tests for the PDF metadata parser
+- Rust PDF backend for document structure, page metadata, and outlines
+- Unit tests for page metadata and PDF text layout parsing
 
-PDF rendering uses `pdfinfo`, `pdftoppm`, `pdftotext`, and `pdftohtml` from
+PDF structure, page metadata, and outlines use the `lopdf` Rust PDF library.
+Page rendering and text extraction use `pdftoppm` and `pdftotext` from
 `poppler-utils`. The AppImage bundles private copies of those tools and their
 libraries so normal installs do not depend on host Poppler tools.
 
