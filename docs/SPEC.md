@@ -65,11 +65,15 @@ deterministic. UI behavior must still be checked manually with a real PDF.
 ## Non-goals for milestone 1
 
 - EPUB, Office/OpenDocument, Markdown, plain text, or image documents
-- tabs or multiple documents in one window
 - links, forms, annotations, signing, OCR
 - editing or saving
 - network access, cloud accounts, telemetry, or plugins
 - AppImage packaging
+
+## Tabs and recent documents
+
+Each window can hold multiple PDF tabs. Tabs can be switched and closed, and
+successfully opened documents are recorded in the Recent Documents window.
 
 ## Text selection
 

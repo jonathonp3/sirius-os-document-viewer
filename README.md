@@ -4,7 +4,7 @@ Columba is the native document viewer for Sirius OS. It belongs to the same
 constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 (photos), and Pictor (video).
 
-**Status:** PDF reader with text selection, sidebar, settings, and printing implemented.
+**Status:** tabbed PDF reader with text selection, recent documents, sidebar, settings, and printing implemented.
 
 ## Implemented so far
 
@@ -15,6 +15,8 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Zoom in / out and fit-to-width
 - Search across document text, jumping to matching pages
 - Mouse text selection on pages and per-page text copy
+- Tabbed documents with switching and closing
+- Recent Documents window
 - Thumbnails and PDF outline sidebar
 - Settings window for reading position and search wrapping
 - About window
@@ -30,8 +32,9 @@ app.
 
 ## Still planned
 
+- Tabbed documents with switching and closing
+- Recent Documents window
 - Thumbnails and PDF outline sidebar
-- Tabbed documents and recent-document UI
 - EPUB, Office/OpenDocument, and other formats
 - Annotations, forms, signing, OCR, and page organization
 - AppImage and Gearlever packaging

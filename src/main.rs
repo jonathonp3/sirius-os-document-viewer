@@ -119,6 +119,7 @@ impl PageSelection {
 struct Document {
     path: PathBuf,
     key: String,
+    title: String,
     page_count: usize,
     aspect: f64,
     pages: Vec<PageView>,
@@ -159,7 +160,9 @@ struct Viewer {
     sidebar_toggle: gtk::ToggleButton,
     thumbnails_list: gtk::ListBox,
     outline_list: gtk::ListBox,
-    document: RefCell<Option<Document>>,
+    tab_bar: gtk::Box,
+    documents: RefCell<Vec<Document>>,
+    active_tab: Cell<usize>,
     settings: RefCell<Settings>,
     generation: Cell<u64>,
     printing: Cell<bool>,
@@ -252,6 +255,9 @@ fn build_ui(application: &adw::Application) {
     let copy_page_button = gtk::Button::with_label("Copy Page Text");
     copy_page_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
+    let recent_button = gtk::Button::with_label("Recent Documents");
+    recent_button.add_css_class("flat");
+    menu_box.append(&recent_button);
     menu_box.append(&settings_button);
     menu_box.append(&about_button);
     let menu_popover = gtk::Popover::new();
@@ -317,6 +323,17 @@ fn build_ui(application: &adw::Application) {
     sidebar_revealer.set_reveal_child(false);
     sidebar_revealer.set_child(Some(&sidebar_box));
 
+    let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tab_bar.set_margin_top(4);
+    tab_bar.set_margin_bottom(4);
+    tab_bar.set_margin_start(8);
+    tab_bar.set_margin_end(8);
+    tab_bar.add_css_class("tab-strip");
+    let tab_scroll = gtk::ScrolledWindow::new();
+    tab_scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+    tab_scroll.set_propagate_natural_height(true);
+    tab_scroll.set_child(Some(&tab_bar));
+
     let status = gtk::Label::new(Some("Open a PDF to begin"));
     status.set_xalign(0.0);
     status.set_margin_top(4);
@@ -327,6 +344,7 @@ fn build_ui(application: &adw::Application) {
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&search_revealer);
+    content.append(&tab_scroll);
     let main_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     main_row.append(&sidebar_revealer);
     main_row.append(&scrolled);
@@ -339,7 +357,13 @@ fn build_ui(application: &adw::Application) {
     window.set_content(Some(&toolbar));
 
     let css = gtk::CssProvider::new();
-    css.load_from_string("scrolledwindow.columba-viewer { background-color: @window_bg_color; }\n");
+    css.load_from_string(
+        "scrolledwindow.columba-viewer { background-color: @window_bg_color; }\n\
+         .tab-strip { background-color: alpha(@window_fg_color, 0.04); border-radius: 8px; }\n\
+         .tab { padding: 2px 4px; border-radius: 6px; }\n\
+         .tab.active { background-color: alpha(@accent_bg_color, 0.22); }\n\
+         .tab button { padding: 2px; min-width: 16px; min-height: 16px; }\n",
+    );
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
@@ -363,7 +387,9 @@ fn build_ui(application: &adw::Application) {
         sidebar_toggle: sidebar_toggle.clone(),
         thumbnails_list: thumbnails_list.clone(),
         outline_list: outline_list.clone(),
-        document: RefCell::new(None),
+        tab_bar,
+        documents: RefCell::new(Vec::new()),
+        active_tab: Cell::new(0),
         settings: RefCell::new(Settings::load()),
         generation: Cell::new(0),
         printing: Cell::new(false),
@@ -406,6 +432,14 @@ fn build_ui(application: &adw::Application) {
         copy_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.copy_page_text();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let recent_popover = menu_popover.clone();
+    recent_button.connect_clicked(move |_| {
+        recent_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.show_recent_documents();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -625,7 +659,7 @@ fn build_ui(application: &adw::Application) {
     let weak = Rc::downgrade(&viewer);
     glib::timeout_add_local_once(Duration::from_millis(80), move || {
         if let Some(viewer) = weak.upgrade()
-            && viewer.document.borrow().is_some()
+            && !viewer.documents.borrow().is_empty()
             && viewer.scrolled.width() > 200
         {
             viewer.fit_width();
@@ -682,6 +716,17 @@ impl Viewer {
 
     fn open_pdf(self: &Rc<Self>, path: PathBuf) {
         self.save_position();
+        if let Some(index) = self
+            .documents
+            .borrow()
+            .iter()
+            .position(|document| document.path == path)
+        {
+            self.active_tab.set(index);
+            self.show_active_document();
+            self.rebuild_tabs();
+            return;
+        }
         let info = match pdf::inspect(&path) {
             Ok(info) => info,
             Err(error) => {
@@ -786,63 +831,6 @@ impl Viewer {
             });
         }
 
-        let old = self.document.borrow_mut().take();
-        if let Some(old) = old {
-            let _ = std::fs::remove_dir_all(&old.temp_dir);
-        }
-        while let Some(child) = self.pages_box.first_child() {
-            self.pages_box.remove(&child);
-        }
-        for page in &pages {
-            self.pages_box.append(&page.overlay);
-        }
-        while let Some(child) = self.thumbnails_list.first_child() {
-            self.thumbnails_list.remove(&child);
-        }
-        while let Some(child) = self.outline_list.first_child() {
-            self.outline_list.remove(&child);
-        }
-        for (index, page) in pages.iter().enumerate() {
-            let row = gtk::ListBoxRow::new();
-            let row_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            row_box.set_margin_top(6);
-            row_box.set_margin_bottom(6);
-            row_box.set_margin_start(8);
-            row_box.set_margin_end(8);
-            row_box.append(&page.thumbnail);
-            let label = gtk::Label::new(Some(&(index + 1).to_string()));
-            label.add_css_class("dim-label");
-            row_box.append(&label);
-            row.set_child(Some(&row_box));
-            self.thumbnails_list.append(&row);
-        }
-        if outline.is_empty() {
-            let row = gtk::ListBoxRow::new();
-            row.set_activatable(false);
-            let label = gtk::Label::new(Some("No document outline"));
-            label.add_css_class("dim-label");
-            label.set_margin_top(12);
-            label.set_margin_bottom(12);
-            label.set_margin_start(8);
-            label.set_margin_end(8);
-            label.set_xalign(0.0);
-            row.set_child(Some(&label));
-            self.outline_list.append(&row);
-        } else {
-            for entry in &outline {
-                let row = gtk::ListBoxRow::new();
-                let label = gtk::Label::new(Some(&entry.title));
-                label.set_xalign(0.0);
-                label.set_margin_top(6);
-                label.set_margin_bottom(6);
-                label.set_margin_start(8 + (entry.depth.min(6) as i32) * 14);
-                label.set_margin_end(8);
-                label.set_tooltip_text(Some(&format!("Page {}", entry.page + 1)));
-                row.set_child(Some(&label));
-                self.outline_list.append(&row);
-            }
-        }
-
         let key = path.to_string_lossy().to_string();
         let remember_position = self.settings.borrow().remember_position;
         let start_page = if remember_position {
@@ -858,9 +846,11 @@ impl Viewer {
         .min(info.pages.saturating_sub(1));
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
-        *self.document.borrow_mut() = Some(Document {
+        let title = self.title_for(&path);
+        self.documents.borrow_mut().push(Document {
             path: path.clone(),
             key,
+            title,
             page_count: info.pages,
             aspect: info.aspect,
             pages,
@@ -874,19 +864,190 @@ impl Viewer {
             outline,
             thumbnails_started: Cell::new(false),
         });
-        let title = self.title_for(&path);
+        let index = self.documents.borrow().len() - 1;
+        self.active_tab.set(index);
+        self.record_recent(&path);
+        self.show_active_document();
+    }
+
+    fn show_active_document(self: &Rc<Self>) {
+        while let Some(child) = self.pages_box.first_child() {
+            self.pages_box.remove(&child);
+        }
+        let state = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.title.set_text("Columba");
+                self.window.set_title(Some("Columba"));
+                self.page_total.set_text("/ 0");
+                self.page_entry.set_text("");
+                self.status.set_text("Open a PDF to begin");
+                self.rebuild_sidebar_lists();
+                self.rebuild_tabs();
+                return;
+            };
+            for page in &document.pages {
+                self.pages_box.append(&page.overlay);
+            }
+            (
+                document.title.clone(),
+                document.page_count,
+                document.path.clone(),
+                document.current_page.get(),
+            )
+        };
+        let (title, page_count, path, current_page) = state;
         self.title.set_text(&title);
         self.window.set_title(Some(&format!("{title} — Columba")));
-        self.page_total.set_text(&format!("/ {}", info.pages));
-        self.page_entry.set_text(&(start_page + 1).to_string());
+        self.page_total.set_text(&format!("/ {page_count}"));
+        self.page_entry.set_text(&(current_page + 1).to_string());
         self.status
-            .set_text(&format!("{} pages · {}", info.pages, path.display()));
+            .set_text(&format!("{page_count} pages · {}", path.display()));
+        self.rebuild_sidebar_lists();
+        self.rebuild_tabs();
         self.scrolled.vadjustment().set_value(0.0);
-        self.goto_page(start_page);
+        self.goto_page(current_page);
         self.update_visible_pages();
         if self.sidebar_toggle.is_active() {
             self.start_thumbnails();
         }
+    }
+
+    fn rebuild_sidebar_lists(&self) {
+        while let Some(child) = self.thumbnails_list.first_child() {
+            self.thumbnails_list.remove(&child);
+        }
+        while let Some(child) = self.outline_list.first_child() {
+            self.outline_list.remove(&child);
+        }
+        let documents = self.documents.borrow();
+        let Some(document) = documents.get(self.active_tab.get()) else {
+            return;
+        };
+        for (index, page) in document.pages.iter().enumerate() {
+            let row = gtk::ListBoxRow::new();
+            let row_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            row_box.set_margin_top(6);
+            row_box.set_margin_bottom(6);
+            row_box.set_margin_start(8);
+            row_box.set_margin_end(8);
+            row_box.append(&page.thumbnail);
+            let label = gtk::Label::new(Some(&(index + 1).to_string()));
+            label.add_css_class("dim-label");
+            row_box.append(&label);
+            row.set_child(Some(&row_box));
+            self.thumbnails_list.append(&row);
+        }
+        if document.outline.is_empty() {
+            let row = gtk::ListBoxRow::new();
+            row.set_activatable(false);
+            let label = gtk::Label::new(Some("No document outline"));
+            label.add_css_class("dim-label");
+            label.set_margin_top(12);
+            label.set_margin_bottom(12);
+            label.set_margin_start(8);
+            label.set_margin_end(8);
+            label.set_xalign(0.0);
+            row.set_child(Some(&label));
+            self.outline_list.append(&row);
+        } else {
+            for entry in &document.outline {
+                let row = gtk::ListBoxRow::new();
+                let label = gtk::Label::new(Some(&entry.title));
+                label.set_xalign(0.0);
+                label.set_margin_top(6);
+                label.set_margin_bottom(6);
+                label.set_margin_start(8 + (entry.depth.min(6) as i32) * 14);
+                label.set_margin_end(8);
+                label.set_tooltip_text(Some(&format!("Page {}", entry.page + 1)));
+                row.set_child(Some(&label));
+                self.outline_list.append(&row);
+            }
+        }
+    }
+
+    fn rebuild_tabs(self: &Rc<Self>) {
+        while let Some(child) = self.tab_bar.first_child() {
+            self.tab_bar.remove(&child);
+        }
+        let documents = self.documents.borrow();
+        for (index, document) in documents.iter().enumerate() {
+            let tab = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            tab.set_margin_top(2);
+            tab.set_margin_bottom(2);
+            tab.set_margin_start(4);
+            tab.set_margin_end(4);
+            tab.add_css_class("tab");
+            if index == self.active_tab.get() {
+                tab.add_css_class("active");
+            }
+            tab.set_tooltip_text(Some(&document.path.display().to_string()));
+            let label = gtk::Label::new(Some(&document.title));
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_max_width_chars(24);
+            let close = gtk::Button::from_icon_name("window-close-symbolic");
+            close.add_css_class("flat");
+            close.set_tooltip_text(Some("Close tab"));
+            let click = gtk::GestureClick::new();
+            let weak = Rc::downgrade(self);
+            click.connect_pressed(move |_, _, _, _| {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.activate_tab(index);
+                }
+            });
+            tab.add_controller(click);
+            let weak = Rc::downgrade(self);
+            close.connect_clicked(move |_| {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.close_tab(index);
+                }
+            });
+            tab.append(&label);
+            tab.append(&close);
+            self.tab_bar.append(&tab);
+        }
+    }
+
+    fn activate_tab(self: &Rc<Self>, index: usize) {
+        if index >= self.documents.borrow().len() || index == self.active_tab.get() {
+            return;
+        }
+        self.save_position();
+        self.active_tab.set(index);
+        self.show_active_document();
+    }
+
+    fn close_tab(self: &Rc<Self>, index: usize) {
+        if index >= self.documents.borrow().len() {
+            return;
+        }
+        self.save_position();
+        let removed = self.documents.borrow_mut().remove(index);
+        let _ = std::fs::remove_dir_all(&removed.temp_dir);
+        let count = self.documents.borrow().len();
+        if count == 0 {
+            self.active_tab.set(0);
+        } else {
+            let active = self.active_tab.get();
+            let new_active = if index < active {
+                active - 1
+            } else if index == active {
+                active.min(count - 1)
+            } else {
+                active
+            };
+            self.active_tab.set(new_active.min(count - 1));
+        }
+        self.show_active_document();
+    }
+
+    fn record_recent(&self, path: &Path) {
+        let key = path.to_string_lossy().to_string();
+        let mut settings = self.settings.borrow_mut();
+        settings.recent_documents.retain(|recent| recent != &key);
+        settings.recent_documents.insert(0, key);
+        settings.recent_documents.truncate(12);
+        settings.save();
     }
 
     fn save_position(&self) {
@@ -894,8 +1055,8 @@ impl Viewer {
             return;
         }
         let (key, page) = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             let page = self.current_page_for_scroll();
@@ -909,14 +1070,14 @@ impl Viewer {
     }
 
     fn cleanup_render_cache(&self) {
-        if let Some(document) = self.document.borrow_mut().take() {
+        for document in std::mem::take(&mut *self.documents.borrow_mut()) {
             let _ = std::fs::remove_dir_all(&document.temp_dir);
         }
     }
 
     fn current_page_for_scroll(&self) -> Option<usize> {
-        let document = self.document.borrow();
-        let document = document.as_ref()?;
+        let documents = self.documents.borrow();
+        let document = documents.get(self.active_tab.get())?;
         let adjustment = self.scrolled.vadjustment();
         let center = adjustment.value() + adjustment.page_size() * 0.5;
         let stride = document.page_height() as f64 + PAGE_GAP;
@@ -929,14 +1090,14 @@ impl Viewer {
             return;
         };
         let changed = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             document.current_page.get() != page
         };
         if changed {
-            if let Some(document) = self.document.borrow().as_ref() {
+            if let Some(document) = self.documents.borrow().get(self.active_tab.get()) {
                 document.current_page.set(page);
             }
             self.page_entry.set_text(&(page + 1).to_string());
@@ -955,8 +1116,8 @@ impl Viewer {
             self.scrolled.height() as f64
         };
         let (start, end, generation) = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             let stride = document.page_height() as f64 + PAGE_GAP;
@@ -967,8 +1128,8 @@ impl Viewer {
         };
         for index in start..=end {
             let should_render = {
-                let document = self.document.borrow();
-                let Some(document) = document.as_ref() else {
+                let documents = self.documents.borrow();
+                let Some(document) = documents.get(self.active_tab.get()) else {
                     return;
                 };
                 let Some(page) = document.pages.get(index) else {
@@ -984,8 +1145,8 @@ impl Viewer {
 
     fn request_page_render(self: &Rc<Self>, index: usize, generation: u64) {
         let (path, directory) = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             if document.generation != generation {
@@ -1035,13 +1196,13 @@ impl Viewer {
         result: Result<PathBuf, String>,
     ) {
         let (picture, page_height, width) = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents
+                .iter()
+                .find(|document| document.generation == generation)
+            else {
                 return;
             };
-            if document.generation != generation {
-                return;
-            }
             let Some(page) = document.pages.get(index) else {
                 return;
             };
@@ -1056,7 +1217,11 @@ impl Viewer {
             Ok(path) => match gtk::gdk::Texture::from_filename(&path) {
                 Ok(texture) => {
                     picture.set_paintable(Some(&texture));
-                    if let Some(document) = self.document.borrow().as_ref()
+                    if let Some(document) = self
+                        .documents
+                        .borrow()
+                        .iter()
+                        .find(|document| document.generation == generation)
                         && let Some(page) = document.pages.get(index)
                     {
                         page.rendered.set(true);
@@ -1077,8 +1242,8 @@ impl Viewer {
 
     fn start_thumbnails(self: &Rc<Self>) {
         let Some((path, directory, page_count, generation)) = ({
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             if document.thumbnails_started.replace(true) {
@@ -1135,13 +1300,13 @@ impl Viewer {
         result: Result<PathBuf, String>,
     ) {
         let Some(thumbnail) = ({
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents
+                .iter()
+                .find(|document| document.generation == generation)
+            else {
                 return;
             };
-            if document.generation != generation {
-                return;
-            }
             document
                 .pages
                 .get(page.saturating_sub(1))
@@ -1164,9 +1329,9 @@ impl Viewer {
 
     fn goto_outline_index(self: &Rc<Self>, index: usize) {
         let page = {
-            let document = self.document.borrow();
-            document
-                .as_ref()
+            let documents = self.documents.borrow();
+            documents
+                .get(self.active_tab.get())
                 .and_then(|document| document.outline.get(index))
                 .map(|entry| entry.page)
         };
@@ -1177,8 +1342,8 @@ impl Viewer {
 
     fn goto_page(self: &Rc<Self>, page: usize) {
         let (page, page_count, page_top, page_height, width) = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             let page = page.min(document.page_count - 1);
@@ -1193,16 +1358,16 @@ impl Viewer {
         let _ = (page_count, page_height, width);
         self.scrolled.vadjustment().set_value(page_top);
         self.page_entry.set_text(&(page + 1).to_string());
-        if let Some(document) = self.document.borrow().as_ref() {
+        if let Some(document) = self.documents.borrow().get(self.active_tab.get()) {
             document.current_page.set(page);
         }
     }
 
     fn goto_last_page(self: &Rc<Self>) {
         let count = self
-            .document
+            .documents
             .borrow()
-            .as_ref()
+            .get(self.active_tab.get())
             .map(|document| document.page_count);
         if let Some(count) = count {
             self.goto_page(count - 1);
@@ -1211,9 +1376,9 @@ impl Viewer {
 
     fn previous_page(self: &Rc<Self>) {
         let page = self
-            .document
+            .documents
             .borrow()
-            .as_ref()
+            .get(self.active_tab.get())
             .map(|document| document.current_page.get());
         if let Some(page) = page {
             self.goto_page(page.saturating_sub(1));
@@ -1222,9 +1387,9 @@ impl Viewer {
 
     fn next_page(self: &Rc<Self>) {
         let (page, count) = self
-            .document
+            .documents
             .borrow()
-            .as_ref()
+            .get(self.active_tab.get())
             .map(|document| (document.current_page.get(), document.page_count))
             .unwrap_or((0, 0));
         if count > 0 {
@@ -1234,9 +1399,9 @@ impl Viewer {
 
     fn zoom_by(self: &Rc<Self>, factor: f64) {
         let current = self
-            .document
+            .documents
             .borrow()
-            .as_ref()
+            .get(self.active_tab.get())
             .map(|document| document.target_width.get());
         let Some(current) = current else {
             return;
@@ -1252,8 +1417,8 @@ impl Viewer {
     fn set_target_width(self: &Rc<Self>, width: u32) {
         let current_page = self.current_page_for_scroll().unwrap_or(0);
         let page_height = {
-            let mut document = self.document.borrow_mut();
-            let Some(document) = document.as_mut() else {
+            let mut documents = self.documents.borrow_mut();
+            let Some(document) = documents.get_mut(self.active_tab.get()) else {
                 return;
             };
             document.target_width.set(width);
@@ -1272,7 +1437,7 @@ impl Viewer {
     }
 
     fn reset_search(&self) {
-        if let Some(document) = self.document.borrow().as_ref() {
+        if let Some(document) = self.documents.borrow().get(self.active_tab.get()) {
             document.search_query.borrow_mut().clear();
             document.search_page.set(0);
         }
@@ -1290,8 +1455,8 @@ impl Viewer {
         }
         let wrap = self.settings.borrow().search_wrap;
         let found = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             let same_query = document.search_query.borrow().as_str() == query;
@@ -1318,7 +1483,7 @@ impl Viewer {
                 .map(|page| (page, same_query))
         };
         if let Some((page, same_query)) = found {
-            if let Some(document) = self.document.borrow().as_ref() {
+            if let Some(document) = self.documents.borrow().get(self.active_tab.get()) {
                 if !same_query {
                     document.search_query.replace(query);
                 }
@@ -1342,8 +1507,8 @@ impl Viewer {
 
     fn copy_page_text(self: &Rc<Self>) {
         let text = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             document
@@ -1363,8 +1528,8 @@ impl Viewer {
 
     fn copy_selected_text(self: &Rc<Self>) {
         let text = {
-            let document = self.document.borrow();
-            let Some(document) = document.as_ref() else {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
                 return;
             };
             document
@@ -1386,9 +1551,9 @@ impl Viewer {
             return;
         }
         let Some((path, page_count)) = self
-            .document
+            .documents
             .borrow()
-            .as_ref()
+            .get(self.active_tab.get())
             .map(|document| (document.path.clone(), document.page_count))
         else {
             self.status.set_text("No PDF open to print");
@@ -1532,6 +1697,54 @@ impl Viewer {
                 self.status.set_text(&format!("Print failed: {error}"));
             }
         }
+    }
+
+    fn show_recent_documents(self: &Rc<Self>) {
+        let window = adw::Window::builder()
+            .title("Recent Documents")
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(600)
+            .default_height(420)
+            .build();
+        let header = adw::HeaderBar::new();
+        let page = adw::PreferencesPage::new();
+        let group = adw::PreferencesGroup::new();
+        group.set_title("Recent PDFs");
+        let recent = self.settings.borrow().recent_documents.clone();
+        if recent.is_empty() {
+            let row = adw::ActionRow::new();
+            row.set_title("No recent documents");
+            row.set_subtitle("Open a PDF and it will appear here");
+            row.set_activatable(false);
+            group.add(&row);
+        } else {
+            for path in recent {
+                let row = adw::ActionRow::new();
+                let path_buf = PathBuf::from(&path);
+                row.set_title(&self.title_for(&path_buf));
+                row.set_subtitle(&path);
+                let open_button = gtk::Button::with_label("Open");
+                open_button.set_valign(gtk::Align::Center);
+                let weak = Rc::downgrade(self);
+                let window_clone = window.clone();
+                let path_clone = path_buf.clone();
+                open_button.connect_clicked(move |_| {
+                    if let Some(viewer) = weak.upgrade() {
+                        window_clone.close();
+                        viewer.open_pdf(path_clone.clone());
+                    }
+                });
+                row.add_suffix(&open_button);
+                group.add(&row);
+            }
+        }
+        page.add(&group);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&page));
+        window.set_content(Some(&toolbar));
+        window.present();
     }
 
     fn show_settings(self: &Rc<Self>) {

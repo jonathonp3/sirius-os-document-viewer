@@ -9,6 +9,7 @@ pub struct Settings {
     pub page_positions: HashMap<String, usize>,
     pub remember_position: bool,
     pub search_wrap: bool,
+    pub recent_documents: Vec<String>,
 }
 
 impl Default for Settings {
@@ -17,6 +18,7 @@ impl Default for Settings {
             page_positions: HashMap::new(),
             remember_position: true,
             search_wrap: true,
+            recent_documents: Vec::new(),
         }
     }
 }
