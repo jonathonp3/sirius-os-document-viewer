@@ -948,6 +948,86 @@ pub fn delete_page(path: &Path, page_index: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn rebuild_page_tree(document: &mut LopdfDocument, page_ids: &[ObjectId]) -> Result<(), String> {
+    let inherited_keys: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
+    let mut inherited_values = Vec::with_capacity(page_ids.len());
+    for page_id in page_ids {
+        let page = document
+            .get_dictionary(*page_id)
+            .map_err(|error| format!("Could not read page tree: {error}"))?;
+        let mut values = Vec::new();
+        for key in inherited_keys {
+            if page.get(key).is_err()
+                && let Some(object) = inherited_object(document, page, key)
+            {
+                values.push((key, object.clone()));
+            }
+        }
+        inherited_values.push(values);
+    }
+    let pages_id = document.new_object_id();
+    for (page_id, values) in page_ids.iter().zip(inherited_values) {
+        let page = document
+            .get_dictionary_mut(*page_id)
+            .map_err(|error| format!("Could not update page tree: {error}"))?;
+        for (key, object) in values {
+            page.set(key, object);
+        }
+        page.set("Parent", pages_id);
+    }
+    let kids: Vec<Object> = page_ids.iter().copied().map(Object::Reference).collect();
+    document.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => page_ids.len() as i64,
+        }),
+    );
+    document
+        .catalog_mut()
+        .map_err(|error| format!("Could not read document catalog: {error}"))?
+        .set("Pages", pages_id);
+    document.prune_objects();
+    Ok(())
+}
+
+pub fn move_page(path: &Path, from_index: usize, to_index: usize) -> Result<(), String> {
+    if from_index == to_index {
+        return Ok(());
+    }
+    let mut document = LopdfDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for page reordering: {error}"))?;
+    if document.is_encrypted() {
+        return Err("Page reordering is not supported for encrypted PDFs".to_string());
+    }
+    let pages = document.get_pages();
+    if from_index >= pages.len() || to_index >= pages.len() {
+        return Err("Page does not exist".to_string());
+    }
+    let mut page_ids: Vec<ObjectId> = pages.values().copied().collect();
+    let page_id = page_ids.remove(from_index);
+    page_ids.insert(to_index, page_id);
+    rebuild_page_tree(&mut document, &page_ids)?;
+
+    let temporary = path.with_file_name(format!(
+        ".{}.columba-reorder-{}.pdf",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "document.pdf".to_string()),
+        std::process::id()
+    ));
+    if let Err(error) = document.save(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not save reordered PDF: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not replace reordered PDF: {error}"));
+    }
+    Ok(())
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -1321,6 +1401,46 @@ mod tests {
         let pages = loaded.get_pages();
         let _ = std::fs::remove_file(&path);
         assert_eq!(pages.len(), 1);
+    }
+
+    #[test]
+    fn reorders_pages_and_keeps_page_objects() {
+        let mut document = LopdfDocument::with_version("1.4");
+        let pages_id = document.new_object_id();
+        let first = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        let second = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+        });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![first.into(), second.into()],
+                "Count" => 2,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog);
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-reorder-test-{}.pdf",
+            std::process::id()
+        ));
+        document.save(&path).unwrap();
+
+        move_page(&path, 0, 1).unwrap();
+        let loaded = LopdfDocument::load(&path).unwrap();
+        let pages = loaded.get_pages();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(pages.get(&1), Some(&second));
+        assert_eq!(pages.get(&2), Some(&first));
     }
 
     #[test]

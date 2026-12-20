@@ -434,11 +434,17 @@ fn build_ui(application: &adw::Application) {
     rotate_all_button.add_css_class("flat");
     let delete_page_button = gtk::Button::with_label("Delete Current Page");
     delete_page_button.add_css_class("flat");
+    let move_page_up_button = gtk::Button::with_label("Move Page Up");
+    move_page_up_button.add_css_class("flat");
+    let move_page_down_button = gtk::Button::with_label("Move Page Down");
+    move_page_down_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
     menu_box.append(&rotate_page_right_button);
     menu_box.append(&rotate_page_left_button);
     menu_box.append(&rotate_all_button);
     menu_box.append(&delete_page_button);
+    menu_box.append(&move_page_up_button);
+    menu_box.append(&move_page_down_button);
     let recent_button = gtk::Button::with_label("Recent Documents");
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
@@ -701,6 +707,22 @@ fn build_ui(application: &adw::Application) {
         delete_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.confirm_delete_page();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let move_up_popover = menu_popover.clone();
+    move_page_up_button.connect_clicked(move |_| {
+        move_up_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.move_active_page(-1);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let move_down_popover = menu_popover.clone();
+    move_page_down_button.connect_clicked(move |_| {
+        move_down_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.move_active_page(1);
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -2080,6 +2102,45 @@ impl Viewer {
             Err(error) => {
                 self.status
                     .set_text(&format!("Could not delete page: {error}"));
+            }
+        }
+    }
+
+    fn move_active_page(self: &Rc<Self>, offset: i32) {
+        let (path, page_index, page_count) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (
+                document.path.clone(),
+                document.current_page.get(),
+                document.page_count,
+            )
+        };
+        let target = page_index as i32 + offset;
+        if target < 0 || target >= page_count as i32 {
+            self.status.set_text(if offset < 0 {
+                "Page is already first"
+            } else {
+                "Page is already last"
+            });
+            return;
+        }
+        let target = target as usize;
+        match pdf::move_page(&path, page_index, target) {
+            Ok(()) => {
+                self.status.set_text(if offset < 0 {
+                    "Moved page up"
+                } else {
+                    "Moved page down"
+                });
+                self.reload_document(path, target);
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not move page: {error}"));
             }
         }
     }

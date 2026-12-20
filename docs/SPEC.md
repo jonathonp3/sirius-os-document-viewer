@@ -110,7 +110,9 @@ right. Rotation is saved with an incremental PDF update and the document is
 reloaded so rendering, text extraction, and selection overlays use the new
 orientation. The current page can be deleted after confirmation; page-tree
 references and unreferenced objects are cleaned up before the document
-reloads.
+reloads. Pages can also be moved up or down; the page tree is rebuilt while
+page object identities, annotations, and inherited page attributes are
+preserved.
 
 ## Packaging
 
