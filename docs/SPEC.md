@@ -68,10 +68,14 @@ deterministic. UI behavior must still be checked manually with a real PDF.
 - page thumbnails or PDF outline navigation
 - tabs or multiple documents in one window
 - text selection/copy, links, forms, annotations, signing, OCR
-- printing
 - editing or saving
 - network access, cloud accounts, telemetry, or plugins
 - AppImage packaging
+
+## Print support
+
+Printing uses the GTK print dialog. PDF pages are rendered with Poppler and
+fitted to the printer page with margins.
 
 ## Later milestones
 

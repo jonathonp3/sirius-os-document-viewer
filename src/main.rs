@@ -65,6 +65,7 @@ struct Viewer {
     document: RefCell<Option<Document>>,
     settings: RefCell<Settings>,
     generation: Cell<u64>,
+    printing: Cell<bool>,
 }
 
 fn main() -> glib::ExitCode {
@@ -98,6 +99,8 @@ fn build_ui(application: &adw::Application) {
 
     let open_button = gtk::Button::from_icon_name("document-open-symbolic");
     open_button.set_tooltip_text(Some("Open PDF (Ctrl+O)"));
+    let print_button = gtk::Button::from_icon_name("document-print-symbolic");
+    print_button.set_tooltip_text(Some("Print (Ctrl+P)"));
     let previous_button = gtk::Button::from_icon_name("go-previous-symbolic");
     previous_button.set_tooltip_text(Some("Previous page (Page Up)"));
     let next_button = gtk::Button::from_icon_name("go-next-symbolic");
@@ -121,6 +124,7 @@ fn build_ui(application: &adw::Application) {
     fullscreen_button.set_tooltip_text(Some("Fullscreen (F11)"));
 
     header.pack_start(&open_button);
+    header.pack_start(&print_button);
     header.pack_start(&previous_button);
     header.pack_start(&next_button);
     header.pack_start(&page_entry);
@@ -197,12 +201,19 @@ fn build_ui(application: &adw::Application) {
         document: RefCell::new(None),
         settings: RefCell::new(Settings::load()),
         generation: Cell::new(0),
+        printing: Cell::new(false),
     });
 
     let weak = Rc::downgrade(&viewer);
     open_button.connect_clicked(move |_| {
         if let Some(viewer) = weak.upgrade() {
             viewer.open_dialog();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    print_button.connect_clicked(move |_| {
+        if let Some(viewer) = weak.upgrade() {
+            viewer.print_current();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -321,6 +332,10 @@ fn build_ui(application: &adw::Application) {
             }
             gtk::gdk::Key::f | gtk::gdk::Key::F => {
                 viewer.show_search();
+                glib::Propagation::Stop
+            }
+            gtk::gdk::Key::p | gtk::gdk::Key::P => {
+                viewer.print_current();
                 glib::Propagation::Stop
             }
             gtk::gdk::Key::plus | gtk::gdk::Key::equal | gtk::gdk::Key::KP_Add => {
@@ -846,6 +861,159 @@ impl Viewer {
             self.status.set_text(&format!("Match on page {}", page + 1));
         } else {
             self.status.set_text("No matches in this document");
+        }
+    }
+
+    fn print_current(self: &Rc<Self>) {
+        if self.printing.get() {
+            return;
+        }
+        let Some((path, page_count)) = self
+            .document
+            .borrow()
+            .as_ref()
+            .map(|document| (document.path.clone(), document.page_count))
+        else {
+            self.status.set_text("No PDF open to print");
+            return;
+        };
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let directory = glib::user_cache_dir()
+            .join(format!("columba-print-{}-{timestamp}", std::process::id()));
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            self.status
+                .set_text(&format!("Could not prepare print cache: {error}"));
+            return;
+        }
+        self.printing.set(true);
+        self.status.set_text("Preparing pages for printing…");
+        let (sender, receiver) = mpsc::channel();
+        let worker_directory = directory.clone();
+        std::thread::spawn(move || {
+            for page in 1..=page_count {
+                if let Err(error) = pdf::render_page(&path, page, &worker_directory) {
+                    let _ = sender.send(Err(error));
+                    return;
+                }
+            }
+            let _ = sender.send(Ok(()));
+        });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            match receiver.try_recv() {
+                Ok(Ok(())) => {
+                    if let Some(viewer) = weak.upgrade() {
+                        viewer.open_print_dialog(directory.clone(), page_count);
+                    }
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(error)) => {
+                    if let Some(viewer) = weak.upgrade() {
+                        viewer.printing.set(false);
+                        viewer
+                            .status
+                            .set_text(&format!("Could not prepare print pages: {error}"));
+                    }
+                    let _ = std::fs::remove_dir_all(&directory);
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if let Some(viewer) = weak.upgrade() {
+                        viewer.printing.set(false);
+                        viewer
+                            .status
+                            .set_text("Print preparation stopped unexpectedly");
+                    }
+                    let _ = std::fs::remove_dir_all(&directory);
+                    glib::ControlFlow::Break
+                }
+            }
+        });
+    }
+
+    fn open_print_dialog(self: &Rc<Self>, directory: PathBuf, page_count: usize) {
+        let operation = gtk::PrintOperation::new();
+        operation.set_unit(gtk::Unit::Points);
+        operation.set_n_pages(page_count as i32);
+        operation.set_embed_page_setup(true);
+        let draw_directory = directory.clone();
+        operation.connect_draw_page(move |_, context, page_nr| {
+            let page_path = draw_directory.join(format!("page-{}.png", page_nr + 1));
+            let Ok(image) = image::open(&page_path) else {
+                return;
+            };
+            let rgb = image.to_rgb8();
+            let width = rgb.width() as i32;
+            let height = rgb.height() as i32;
+            let Some(stride) = gtk::cairo::Format::Rgb24
+                .stride_for_width(width as u32)
+                .ok()
+            else {
+                return;
+            };
+            let mut data = vec![0u8; stride as usize * height as usize];
+            for (y, row) in rgb.rows().enumerate() {
+                let offset = y * stride as usize;
+                for (x, pixel) in row.enumerate() {
+                    let index = offset + x * 4;
+                    data[index] = pixel[2];
+                    data[index + 1] = pixel[1];
+                    data[index + 2] = pixel[0];
+                }
+            }
+            let Ok(surface) = gtk::cairo::ImageSurface::create_for_data(
+                data,
+                gtk::cairo::Format::Rgb24,
+                width,
+                height,
+                stride,
+            ) else {
+                return;
+            };
+            let cr = context.cairo_context();
+            let page_width = context.width();
+            let page_height = context.height();
+            let margin = 36.0;
+            let available_width = (page_width - margin * 2.0).max(1.0);
+            let available_height = (page_height - margin * 2.0).max(1.0);
+            let scale =
+                (available_width / f64::from(width)).min(available_height / f64::from(height));
+            let draw_width = f64::from(width) * scale;
+            let draw_height = f64::from(height) * scale;
+            let x = (page_width - draw_width) / 2.0;
+            let y = (page_height - draw_height) / 2.0;
+            let _ = cr.save();
+            cr.translate(x, y);
+            cr.scale(scale, scale);
+            if cr.set_source_surface(&surface, 0.0, 0.0).is_ok() {
+                let _ = cr.paint();
+            }
+            let _ = cr.restore();
+        });
+        let result = operation.run(gtk::PrintOperationAction::PrintDialog, Some(&self.window));
+        self.printing.set(false);
+        let _ = std::fs::remove_dir_all(&directory);
+        match result {
+            Ok(gtk::PrintOperationResult::Error) => {
+                let message = operation
+                    .error()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "Unknown print error".to_string());
+                self.status.set_text(&format!("Print failed: {message}"));
+            }
+            Ok(gtk::PrintOperationResult::Apply) => {
+                self.status.set_text("Printed document");
+            }
+            Ok(_) => {
+                self.status.set_text("Print cancelled");
+            }
+            Err(error) => {
+                self.status.set_text(&format!("Print failed: {error}"));
+            }
         }
     }
 

@@ -15,6 +15,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Zoom in / out and fit-to-width
 - Search across document text, jumping to matching pages
 - Fullscreen with F11 / Escape
+- Print via the GTK print dialog and Ctrl+P
 - Remembers the last read page per document
 - Clear errors for missing files, unsupported encrypted PDFs, and missing Poppler tools
 - Unit tests for the PDF metadata parser
@@ -27,7 +28,6 @@ app.
 
 - Thumbnails and PDF outline sidebar
 - Text selection and per-page text copy
-- Printing
 - Tabbed documents and recent-document UI
 - EPUB, Office/OpenDocument, and other formats
 - Annotations, forms, signing, OCR, and page organization
