@@ -10,6 +10,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 
 - Native GTK4 + libadwaita app named **Columba**
 - Open a PDF from Files, a command-line path, the Open dialog, or drag-and-drop from Vela
+- Open dialog remembers the last used directory
 - Continuous vertical page view with lazy page rendering
 - Previous / next page navigation and page-number entry
 - Zoom in / out and fit-to-width

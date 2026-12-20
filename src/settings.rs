@@ -10,6 +10,7 @@ pub struct Settings {
     pub remember_position: bool,
     pub search_wrap: bool,
     pub recent_documents: Vec<String>,
+    pub open_directory: Option<String>,
 }
 
 impl Default for Settings {
@@ -19,6 +20,7 @@ impl Default for Settings {
             remember_position: true,
             search_wrap: true,
             recent_documents: Vec::new(),
+            open_directory: None,
         }
     }
 }
@@ -63,5 +65,6 @@ mod tests {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.remember_position);
         assert!(settings.search_wrap);
+        assert!(settings.open_directory.is_none());
     }
 }

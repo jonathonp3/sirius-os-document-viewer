@@ -696,6 +696,25 @@ impl Viewer {
         let dialog = gtk::FileDialog::new();
         dialog.set_title("Open PDF");
         dialog.set_modal(true);
+        let initial_directory = self
+            .settings
+            .borrow()
+            .open_directory
+            .clone()
+            .filter(|directory| std::path::Path::new(directory).is_dir())
+            .or_else(|| {
+                self.documents
+                    .borrow()
+                    .get(self.active_tab.get())
+                    .and_then(|document| document.path.parent())
+                    .filter(|directory| directory.is_dir())
+                    .map(|directory| directory.display().to_string())
+            })
+            .or_else(|| Some(glib::home_dir().display().to_string()));
+        if let Some(directory) = initial_directory {
+            let initial = gio::File::for_path(directory);
+            dialog.set_initial_folder(Some(&initial));
+        }
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("PDF documents"));
         filter.add_suffix("pdf");
@@ -1047,6 +1066,9 @@ impl Viewer {
         settings.recent_documents.retain(|recent| recent != &key);
         settings.recent_documents.insert(0, key);
         settings.recent_documents.truncate(12);
+        if let Some(directory) = path.parent().filter(|directory| directory.is_dir()) {
+            settings.open_directory = Some(directory.display().to_string());
+        }
         settings.save();
     }
 
