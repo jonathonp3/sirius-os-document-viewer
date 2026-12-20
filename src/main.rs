@@ -433,6 +433,8 @@ fn build_ui(application: &adw::Application) {
     settings_button.add_css_class("flat");
     let about_button = gtk::Button::with_label("About Columba");
     about_button.add_css_class("flat");
+    let help_button = gtk::Button::with_label("Help");
+    help_button.add_css_class("flat");
     let copy_page_button = gtk::Button::with_label("Copy Page Text");
     copy_page_button.add_css_class("flat");
     let rotate_page_right_button = gtk::Button::with_label("Rotate Page Right");
@@ -473,6 +475,7 @@ fn build_ui(application: &adw::Application) {
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
     menu_box.append(&settings_button);
+    menu_box.append(&help_button);
     menu_box.append(&about_button);
     let menu_popover = gtk::Popover::new();
     menu_popover.set_child(Some(&menu_box));
@@ -804,6 +807,14 @@ fn build_ui(application: &adw::Application) {
         settings_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.show_settings();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let help_popover = menu_popover.clone();
+    help_button.connect_clicked(move |_| {
+        help_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.show_help();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -3293,6 +3304,40 @@ impl Viewer {
         toolbar.set_content(Some(&page));
         window.set_content(Some(&toolbar));
         window.present();
+    }
+
+    fn show_help(&self) {
+        let window = adw::Window::builder()
+            .title("Columba Help")
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(760)
+            .default_height(760)
+            .build();
+        let header = adw::HeaderBar::new();
+        let close = gtk::Button::with_label("Close");
+        header.pack_end(&close);
+        let text_view = gtk::TextView::new();
+        text_view.set_editable(false);
+        text_view.set_cursor_visible(false);
+        text_view.set_wrap_mode(gtk::WrapMode::WordChar);
+        text_view.set_top_margin(18);
+        text_view.set_bottom_margin(18);
+        text_view.set_left_margin(24);
+        text_view.set_right_margin(24);
+        text_view
+            .buffer()
+            .set_text(include_str!("../docs/USER_GUIDE.md"));
+        let scrolled = gtk::ScrolledWindow::new();
+        scrolled.set_child(Some(&text_view));
+        scrolled.set_vexpand(true);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&scrolled));
+        window.set_content(Some(&toolbar));
+        window.present();
+        let window_clone = window.clone();
+        close.connect_clicked(move |_| window_clone.close());
     }
 
     fn show_about(&self) {
