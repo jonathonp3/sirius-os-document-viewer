@@ -3,10 +3,22 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub page_positions: HashMap<String, usize>,
+    pub remember_position: bool,
+    pub search_wrap: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            page_positions: HashMap::new(),
+            remember_position: true,
+            search_wrap: true,
+        }
+    }
 }
 
 impl Settings {
@@ -38,4 +50,16 @@ fn config_path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
     Some(base.join("columba").join("settings.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_settings_files_keep_reading_defaults() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.remember_position);
+        assert!(settings.search_wrap);
+    }
 }

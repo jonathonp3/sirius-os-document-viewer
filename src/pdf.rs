@@ -113,6 +113,112 @@ pub fn render_page(path: &Path, page: usize, directory: &Path) -> Result<PathBuf
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineEntry {
+    pub title: String,
+    pub page: usize,
+    pub depth: usize,
+}
+
+pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
+    let Ok(output) = Command::new("pdftohtml")
+        .args(["-xml", "-stdout", "-i"])
+        .arg(path)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_outline_xml(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_outline_xml(text: &str) -> Vec<OutlineEntry> {
+    let mut entries = Vec::new();
+    let mut depth = 0usize;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("<outline") {
+            depth += 1;
+            continue;
+        }
+        if line.starts_with("</outline") {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth == 0 || !line.starts_with("<item ") {
+            continue;
+        }
+        let Some(page_start) = line.find("page=\"") else {
+            continue;
+        };
+        let page_rest = &line[page_start + 6..];
+        let Some(page_end) = page_rest.find('"') else {
+            continue;
+        };
+        let Ok(page) = page_rest[..page_end].parse::<usize>() else {
+            continue;
+        };
+        let Some(title_start) = line.find('>') else {
+            continue;
+        };
+        let Some(title_end) = line.rfind("</item>") else {
+            continue;
+        };
+        let title = decode_xml_text(&line[title_start + 1..title_end]);
+        if !title.is_empty() {
+            entries.push(OutlineEntry {
+                title,
+                page: page.saturating_sub(1),
+                depth: depth - 1,
+            });
+        }
+    }
+    entries
+}
+
+fn decode_xml_text(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .trim()
+        .to_string()
+}
+
+pub fn render_thumbnail(path: &Path, page: usize, directory: &Path) -> Result<PathBuf, String> {
+    let prefix = directory.join(format!("thumb-{page}"));
+    let output = Command::new("pdftoppm")
+        .args([
+            "-q",
+            "-f",
+            &page.to_string(),
+            "-l",
+            &page.to_string(),
+            "-scale-to-x",
+            "180",
+            "-scale-to-y",
+            "-1",
+            "-png",
+            "-singlefile",
+        ])
+        .arg(path)
+        .arg(&prefix)
+        .output()
+        .map_err(|error| format!("Could not run pdftoppm: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("Could not render thumbnail {page}"));
+    }
+    let image = prefix.with_extension("png");
+    if image.exists() {
+        Ok(image)
+    } else {
+        Err(format!("Could not find thumbnail {page}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +235,15 @@ mod tests {
     fn rejects_encrypted_pdfs() {
         let text = "Pages: 3\nEncrypted: yes\n";
         assert!(parse_pdfinfo(text).is_err());
+    }
+    #[test]
+    fn parses_outline_with_nesting() {
+        let text = "<?xml version=\"1.0\"?>\n<outline>\n<item page=\"2\">Chapter &amp; One</item>\n<outline>\n<item page=\"3\">Section</item>\n</outline>\n</outline>\n";
+        let entries = parse_outline_xml(text);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title, "Chapter & One");
+        assert_eq!(entries[0].page, 1);
+        assert_eq!(entries[0].depth, 0);
+        assert_eq!(entries[1].depth, 1);
     }
 }

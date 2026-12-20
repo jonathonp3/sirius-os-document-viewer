@@ -21,6 +21,7 @@ const PAGE_GAP: f64 = 12.0;
 
 struct PageView {
     picture: gtk::Picture,
+    thumbnail: gtk::Picture,
     rendered: Cell<bool>,
     pending: Cell<bool>,
 }
@@ -38,6 +39,8 @@ struct Document {
     generation: u64,
     search_query: RefCell<String>,
     search_page: Cell<usize>,
+    outline: Vec<pdf::OutlineEntry>,
+    thumbnails_started: Cell<bool>,
 }
 
 impl Document {
@@ -62,6 +65,10 @@ struct Viewer {
     status: gtk::Label,
     search_revealer: gtk::Revealer,
     search_entry: gtk::SearchEntry,
+    sidebar_revealer: gtk::Revealer,
+    sidebar_toggle: gtk::ToggleButton,
+    thumbnails_list: gtk::ListBox,
+    outline_list: gtk::ListBox,
     document: RefCell<Option<Document>>,
     settings: RefCell<Settings>,
     generation: Cell<u64>,
@@ -99,6 +106,9 @@ fn build_ui(application: &adw::Application) {
 
     let open_button = gtk::Button::from_icon_name("document-open-symbolic");
     open_button.set_tooltip_text(Some("Open PDF (Ctrl+O)"));
+    let sidebar_toggle = gtk::ToggleButton::new();
+    sidebar_toggle.set_icon_name("view-sidebar-symbolic");
+    sidebar_toggle.set_tooltip_text(Some("Show thumbnails and outline (F9)"));
     let print_button = gtk::Button::from_icon_name("document-print-symbolic");
     print_button.set_tooltip_text(Some("Print (Ctrl+P)"));
     let previous_button = gtk::Button::from_icon_name("go-previous-symbolic");
@@ -122,8 +132,12 @@ fn build_ui(application: &adw::Application) {
     search_button.set_tooltip_text(Some("Search document (Ctrl+F)"));
     let fullscreen_button = gtk::Button::from_icon_name("view-fullscreen-symbolic");
     fullscreen_button.set_tooltip_text(Some("Fullscreen (F11)"));
+    let menu_button = gtk::MenuButton::new();
+    menu_button.set_icon_name("open-menu-symbolic");
+    menu_button.set_tooltip_text(Some("Menu"));
 
     header.pack_start(&open_button);
+    header.pack_start(&sidebar_toggle);
     header.pack_start(&print_button);
     header.pack_start(&previous_button);
     header.pack_start(&next_button);
@@ -134,6 +148,22 @@ fn build_ui(application: &adw::Application) {
     header.pack_end(&fit_button);
     header.pack_end(&zoom_in_button);
     header.pack_end(&zoom_out_button);
+    header.pack_end(&menu_button);
+
+    let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    menu_box.set_margin_top(6);
+    menu_box.set_margin_bottom(6);
+    menu_box.set_margin_start(6);
+    menu_box.set_margin_end(6);
+    let settings_button = gtk::Button::with_label("Settings");
+    settings_button.add_css_class("flat");
+    let about_button = gtk::Button::with_label("About Columba");
+    about_button.add_css_class("flat");
+    menu_box.append(&settings_button);
+    menu_box.append(&about_button);
+    let menu_popover = gtk::Popover::new();
+    menu_popover.set_child(Some(&menu_box));
+    menu_button.set_popover(Some(&menu_popover));
 
     let search_entry = gtk::SearchEntry::new();
     search_entry.set_placeholder_text(Some("Find in document"));
@@ -159,6 +189,41 @@ fn build_ui(application: &adw::Application) {
     scrolled.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
     scrolled.set_child(Some(&pages_box));
 
+    let thumbnails_list = gtk::ListBox::new();
+    thumbnails_list.set_selection_mode(gtk::SelectionMode::Single);
+    thumbnails_list.set_activate_on_single_click(true);
+    thumbnails_list.add_css_class("thumbnail-list");
+    let thumbnail_scroll = gtk::ScrolledWindow::new();
+    thumbnail_scroll.set_vexpand(true);
+    thumbnail_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    thumbnail_scroll.set_child(Some(&thumbnails_list));
+
+    let outline_list = gtk::ListBox::new();
+    outline_list.set_selection_mode(gtk::SelectionMode::Single);
+    outline_list.set_activate_on_single_click(true);
+    outline_list.add_css_class("outline-list");
+    let outline_scroll = gtk::ScrolledWindow::new();
+    outline_scroll.set_vexpand(true);
+    outline_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    outline_scroll.set_child(Some(&outline_list));
+
+    let sidebar_stack = gtk::Stack::new();
+    sidebar_stack.add_named(&thumbnail_scroll, Some("pages"));
+    sidebar_stack.add_named(&outline_scroll, Some("contents"));
+    let sidebar_switcher = gtk::StackSwitcher::new();
+    sidebar_switcher.set_stack(Some(&sidebar_stack));
+    sidebar_switcher.set_halign(gtk::Align::Center);
+    sidebar_switcher.set_margin_top(6);
+    sidebar_switcher.set_margin_bottom(6);
+    let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_box.set_size_request(200, -1);
+    sidebar_box.append(&sidebar_switcher);
+    sidebar_box.append(&sidebar_stack);
+    let sidebar_revealer = gtk::Revealer::new();
+    sidebar_revealer.set_transition_type(gtk::RevealerTransitionType::SlideRight);
+    sidebar_revealer.set_reveal_child(false);
+    sidebar_revealer.set_child(Some(&sidebar_box));
+
     let status = gtk::Label::new(Some("Open a PDF to begin"));
     status.set_xalign(0.0);
     status.set_margin_top(4);
@@ -169,7 +234,10 @@ fn build_ui(application: &adw::Application) {
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&search_revealer);
-    content.append(&scrolled);
+    let main_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    main_row.append(&sidebar_revealer);
+    main_row.append(&scrolled);
+    content.append(&main_row);
     content.append(&status);
 
     let toolbar = adw::ToolbarView::new();
@@ -198,6 +266,10 @@ fn build_ui(application: &adw::Application) {
         status,
         search_revealer: search_revealer.clone(),
         search_entry: search_entry.clone(),
+        sidebar_revealer,
+        sidebar_toggle: sidebar_toggle.clone(),
+        thumbnails_list: thumbnails_list.clone(),
+        outline_list: outline_list.clone(),
         document: RefCell::new(None),
         settings: RefCell::new(Settings::load()),
         generation: Cell::new(0),
@@ -208,6 +280,47 @@ fn build_ui(application: &adw::Application) {
     open_button.connect_clicked(move |_| {
         if let Some(viewer) = weak.upgrade() {
             viewer.open_dialog();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    sidebar_toggle.connect_toggled(move |toggle| {
+        if let Some(viewer) = weak.upgrade() {
+            viewer.sidebar_revealer.set_reveal_child(toggle.is_active());
+            if toggle.is_active() {
+                viewer.start_thumbnails();
+            }
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    thumbnails_list.connect_row_selected(move |_, row| {
+        if let Some(viewer) = weak.upgrade()
+            && let Some(row) = row
+        {
+            viewer.goto_page(row.index().max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    outline_list.connect_row_selected(move |_, row| {
+        if let Some(viewer) = weak.upgrade()
+            && let Some(row) = row
+        {
+            viewer.goto_outline_index(row.index().max(0) as usize);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let settings_popover = menu_popover.clone();
+    settings_button.connect_clicked(move |_| {
+        settings_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.show_settings();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let about_popover = menu_popover.clone();
+    about_button.connect_clicked(move |_| {
+        about_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.show_about();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -309,6 +422,11 @@ fn build_ui(application: &adw::Application) {
                 viewer.toggle_fullscreen();
                 glib::Propagation::Stop
             }
+            gtk::gdk::Key::F9 => {
+                let active = !viewer.sidebar_toggle.is_active();
+                viewer.sidebar_toggle.set_active(active);
+                glib::Propagation::Stop
+            }
             gtk::gdk::Key::Page_Down => {
                 viewer.next_page();
                 glib::Propagation::Stop
@@ -336,6 +454,10 @@ fn build_ui(application: &adw::Application) {
             }
             gtk::gdk::Key::p | gtk::gdk::Key::P => {
                 viewer.print_current();
+                glib::Propagation::Stop
+            }
+            gtk::gdk::Key::comma => {
+                viewer.show_settings();
                 glib::Propagation::Stop
             }
             gtk::gdk::Key::plus | gtk::gdk::Key::equal | gtk::gdk::Key::KP_Add => {
@@ -471,8 +593,10 @@ impl Viewer {
             return;
         }
         let page_texts = pdf::extract_page_texts(&path);
+        let outline = pdf::extract_outline(&path);
         let target_width = self.page_target_width();
         let page_height = ((target_width as f64) * info.aspect).round().max(120.0) as i32;
+        let thumbnail_height = (160.0 * info.aspect).round().max(60.0) as i32;
         let mut pages = Vec::with_capacity(info.pages);
         for _ in 0..info.pages {
             let picture = gtk::Picture::new();
@@ -481,8 +605,15 @@ impl Viewer {
             picture.set_size_request(target_width as i32, page_height);
             picture.set_halign(gtk::Align::Center);
             picture.add_css_class("page");
+            let thumbnail = gtk::Picture::new();
+            thumbnail.set_can_shrink(true);
+            thumbnail.set_content_fit(gtk::ContentFit::Contain);
+            thumbnail.set_size_request(160, thumbnail_height);
+            thumbnail.set_halign(gtk::Align::Center);
+            thumbnail.add_css_class("thumbnail");
             pages.push(PageView {
                 picture,
+                thumbnail,
                 rendered: Cell::new(false),
                 pending: Cell::new(false),
             });
@@ -498,16 +629,66 @@ impl Viewer {
         for page in &pages {
             self.pages_box.append(&page.picture);
         }
+        while let Some(child) = self.thumbnails_list.first_child() {
+            self.thumbnails_list.remove(&child);
+        }
+        while let Some(child) = self.outline_list.first_child() {
+            self.outline_list.remove(&child);
+        }
+        for (index, page) in pages.iter().enumerate() {
+            let row = gtk::ListBoxRow::new();
+            let row_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            row_box.set_margin_top(6);
+            row_box.set_margin_bottom(6);
+            row_box.set_margin_start(8);
+            row_box.set_margin_end(8);
+            row_box.append(&page.thumbnail);
+            let label = gtk::Label::new(Some(&(index + 1).to_string()));
+            label.add_css_class("dim-label");
+            row_box.append(&label);
+            row.set_child(Some(&row_box));
+            self.thumbnails_list.append(&row);
+        }
+        if outline.is_empty() {
+            let row = gtk::ListBoxRow::new();
+            row.set_activatable(false);
+            let label = gtk::Label::new(Some("No document outline"));
+            label.add_css_class("dim-label");
+            label.set_margin_top(12);
+            label.set_margin_bottom(12);
+            label.set_margin_start(8);
+            label.set_margin_end(8);
+            label.set_xalign(0.0);
+            row.set_child(Some(&label));
+            self.outline_list.append(&row);
+        } else {
+            for entry in &outline {
+                let row = gtk::ListBoxRow::new();
+                let label = gtk::Label::new(Some(&entry.title));
+                label.set_xalign(0.0);
+                label.set_margin_top(6);
+                label.set_margin_bottom(6);
+                label.set_margin_start(8 + (entry.depth.min(6) as i32) * 14);
+                label.set_margin_end(8);
+                label.set_tooltip_text(Some(&format!("Page {}", entry.page + 1)));
+                row.set_child(Some(&label));
+                self.outline_list.append(&row);
+            }
+        }
 
         let key = path.to_string_lossy().to_string();
-        let start_page = self
-            .settings
-            .borrow()
-            .page_positions
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
-            .min(info.pages.saturating_sub(1));
+        let remember_position = self.settings.borrow().remember_position;
+        let start_page = if remember_position {
+            self.settings
+                .borrow()
+                .page_positions
+                .get(&key)
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        }
+        .min(info.pages.saturating_sub(1));
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         *self.document.borrow_mut() = Some(Document {
@@ -523,6 +704,8 @@ impl Viewer {
             generation,
             search_query: RefCell::new(String::new()),
             search_page: Cell::new(0),
+            outline,
+            thumbnails_started: Cell::new(false),
         });
         let title = self.title_for(&path);
         self.title.set_text(&title);
@@ -534,9 +717,15 @@ impl Viewer {
         self.scrolled.vadjustment().set_value(0.0);
         self.goto_page(start_page);
         self.update_visible_pages();
+        if self.sidebar_toggle.is_active() {
+            self.start_thumbnails();
+        }
     }
 
     fn save_position(&self) {
+        if !self.settings.borrow().remember_position {
+            return;
+        }
         let (key, page) = {
             let document = self.document.borrow();
             let Some(document) = document.as_ref() else {
@@ -719,6 +908,106 @@ impl Viewer {
         let _ = (picture, page_height, width);
     }
 
+    fn start_thumbnails(self: &Rc<Self>) {
+        let Some((path, directory, page_count, generation)) = ({
+            let document = self.document.borrow();
+            let Some(document) = document.as_ref() else {
+                return;
+            };
+            if document.thumbnails_started.replace(true) {
+                return;
+            }
+            Some((
+                document.path.clone(),
+                document.temp_dir.clone(),
+                document.page_count,
+                document.generation,
+            ))
+        }) else {
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            for page in 1..=page_count {
+                let result = pdf::render_thumbnail(&path, page, &directory);
+                let failed = result.is_err();
+                if sender.send((page, result)).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(80), move || {
+            let mut disconnected = false;
+            loop {
+                match receiver.try_recv() {
+                    Ok((page, result)) => {
+                        if let Some(viewer) = weak.upgrade() {
+                            viewer.finish_thumbnail(generation, page, result);
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if disconnected {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    fn finish_thumbnail(
+        self: &Rc<Self>,
+        generation: u64,
+        page: usize,
+        result: Result<PathBuf, String>,
+    ) {
+        let Some(thumbnail) = ({
+            let document = self.document.borrow();
+            let Some(document) = document.as_ref() else {
+                return;
+            };
+            if document.generation != generation {
+                return;
+            }
+            document
+                .pages
+                .get(page.saturating_sub(1))
+                .map(|page| page.thumbnail.clone())
+        }) else {
+            return;
+        };
+        match result {
+            Ok(path) => {
+                if let Ok(texture) = gtk::gdk::Texture::from_filename(&path) {
+                    thumbnail.set_paintable(Some(&texture));
+                }
+            }
+            Err(error) => {
+                self.status
+                    .set_text(&format!("Could not render thumbnail: {error}"));
+            }
+        }
+    }
+
+    fn goto_outline_index(self: &Rc<Self>, index: usize) {
+        let page = {
+            let document = self.document.borrow();
+            document
+                .as_ref()
+                .and_then(|document| document.outline.get(index))
+                .map(|entry| entry.page)
+        };
+        if let Some(page) = page {
+            self.goto_page(page);
+        }
+    }
+
     fn goto_page(self: &Rc<Self>, page: usize) {
         let (page, page_count, page_top, page_height, width) = {
             let document = self.document.borrow();
@@ -829,6 +1118,7 @@ impl Viewer {
         if query.is_empty() {
             return;
         }
+        let wrap = self.settings.borrow().search_wrap;
         let found = {
             let document = self.document.borrow();
             let Some(document) = document.as_ref() else {
@@ -840,8 +1130,15 @@ impl Viewer {
             } else {
                 document.current_page.get()
             };
-            (0..document.page_count)
-                .map(|offset| (start + offset) % document.page_count)
+            let pages: Vec<usize> = if wrap {
+                (0..document.page_count)
+                    .map(|offset| (start + offset) % document.page_count)
+                    .collect()
+            } else {
+                (start..document.page_count).collect()
+            };
+            pages
+                .into_iter()
                 .find(|page| {
                     document
                         .page_texts
@@ -1015,6 +1312,67 @@ impl Viewer {
                 self.status.set_text(&format!("Print failed: {error}"));
             }
         }
+    }
+
+    fn show_settings(self: &Rc<Self>) {
+        let window = adw::Window::builder()
+            .title("Columba Settings")
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(540)
+            .default_height(360)
+            .build();
+        let header = adw::HeaderBar::new();
+        let page = adw::PreferencesPage::new();
+        let reading_group = adw::PreferencesGroup::new();
+        reading_group.set_title("Reading");
+
+        let remember_row = adw::SwitchRow::new();
+        remember_row.set_title("Remember last read page");
+        remember_row.set_subtitle("Restore the last page when reopening a PDF");
+        remember_row.set_active(self.settings.borrow().remember_position);
+        reading_group.add(&remember_row);
+        let weak = Rc::downgrade(self);
+        remember_row.connect_active_notify(move |row| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.settings.borrow_mut().remember_position = row.is_active();
+                viewer.settings.borrow().save();
+            }
+        });
+
+        let wrap_row = adw::SwitchRow::new();
+        wrap_row.set_title("Wrap search around document");
+        wrap_row.set_subtitle("Continue searching from the beginning after the last page");
+        wrap_row.set_active(self.settings.borrow().search_wrap);
+        reading_group.add(&wrap_row);
+        let weak = Rc::downgrade(self);
+        wrap_row.connect_active_notify(move |row| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.settings.borrow_mut().search_wrap = row.is_active();
+                viewer.settings.borrow().save();
+            }
+        });
+
+        page.add(&reading_group);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&page));
+        window.set_content(Some(&toolbar));
+        window.present();
+    }
+
+    fn show_about(&self) {
+        let dialog = gtk::AboutDialog::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .program_name("Columba")
+            .version(env!("CARGO_PKG_VERSION"))
+            .comments("Native PDF document viewer for Sirius OS")
+            .logo_icon_name("application-pdf")
+            .website("https://github.com/jonathonp3/sirius-os-document-viewer")
+            .license_type(gtk::License::MitX11)
+            .build();
+        dialog.present();
     }
 
     fn toggle_fullscreen(self: &Rc<Self>) {
