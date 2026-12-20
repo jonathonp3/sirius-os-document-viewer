@@ -28,6 +28,7 @@ constellation-named app family as Vela (files), Sagitta (text editor), Auriga
 - Merge another PDF into the current document
 - Split the document after the current page into two PDFs
 - Fill AcroForm text, checkbox, radio, and choice fields and save regenerated appearances
+- Offline OCR for the current page adds an invisible searchable and selectable text layer
 - Tabbed documents with switching and closing
 - Recent Documents window
 - Thumbnails and PDF outline sidebar
@@ -60,7 +61,7 @@ updates.
 
 ## Still planned
 
-- OCR
+- Additional OCR languages
 - EPUB, Office/OpenDocument, and other formats
 
 ## Documentation

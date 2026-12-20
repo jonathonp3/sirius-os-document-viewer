@@ -1,3 +1,4 @@
+mod ocr;
 mod pdf;
 mod settings;
 
@@ -332,6 +333,7 @@ struct Viewer {
     settings: RefCell<Settings>,
     generation: Cell<u64>,
     printing: Cell<bool>,
+    ocr_running: Cell<bool>,
 }
 
 thread_local! {
@@ -452,6 +454,8 @@ fn build_ui(application: &adw::Application) {
     split_button.add_css_class("flat");
     let form_button = gtk::Button::with_label("Fill Form Fields…");
     form_button.add_css_class("flat");
+    let ocr_button = gtk::Button::with_label("OCR Current Page");
+    ocr_button.add_css_class("flat");
     menu_box.append(&copy_page_button);
     menu_box.append(&rotate_page_right_button);
     menu_box.append(&rotate_page_left_button);
@@ -463,6 +467,7 @@ fn build_ui(application: &adw::Application) {
     menu_box.append(&merge_button);
     menu_box.append(&split_button);
     menu_box.append(&form_button);
+    menu_box.append(&ocr_button);
     let recent_button = gtk::Button::with_label("Recent Documents");
     recent_button.add_css_class("flat");
     menu_box.append(&recent_button);
@@ -637,6 +642,7 @@ fn build_ui(application: &adw::Application) {
         settings: RefCell::new(Settings::load()),
         generation: Cell::new(0),
         printing: Cell::new(false),
+        ocr_running: Cell::new(false),
     });
     CURRENT_VIEWER.with(|slot| *slot.borrow_mut() = Some(viewer.clone()));
 
@@ -773,6 +779,14 @@ fn build_ui(application: &adw::Application) {
         form_popover.popdown();
         if let Some(viewer) = weak.upgrade() {
             viewer.show_form_fields();
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    let ocr_popover = menu_popover.clone();
+    ocr_button.connect_clicked(move |_| {
+        ocr_popover.popdown();
+        if let Some(viewer) = weak.upgrade() {
+            viewer.ocr_current_page();
         }
     });
     let weak = Rc::downgrade(&viewer);
@@ -2489,6 +2503,56 @@ impl Viewer {
                     .set_text(&format!("Could not save form fields: {error}"));
             }
         }
+    }
+
+    fn ocr_current_page(self: &Rc<Self>) {
+        if self.ocr_running.get() {
+            self.status.set_text("OCR is already running");
+            return;
+        }
+        let (path, page_index) = {
+            let documents = self.documents.borrow();
+            let Some(document) = documents.get(self.active_tab.get()) else {
+                self.status.set_text("Open a PDF first");
+                return;
+            };
+            (document.path.clone(), document.current_page.get())
+        };
+        self.ocr_running.set(true);
+        self.status.set_text("Running OCR on this page…");
+        let (sender, receiver) = mpsc::channel();
+        let worker_path = path.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(ocr::ocr_page(&worker_path, page_index));
+        });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(150), move || {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    if let Some(viewer) = weak.upgrade() {
+                        viewer.ocr_running.set(false);
+                        match result {
+                            Ok(_) => {
+                                viewer.reload_document(path.clone(), page_index);
+                                viewer.status.set_text("OCR text layer added");
+                            }
+                            Err(error) => {
+                                viewer.status.set_text(&format!("OCR failed: {error}"));
+                            }
+                        }
+                    }
+                    glib::ControlFlow::Break
+                }
+                Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if let Some(viewer) = weak.upgrade() {
+                        viewer.ocr_running.set(false);
+                        viewer.status.set_text("OCR stopped unexpectedly");
+                    }
+                    glib::ControlFlow::Break
+                }
+            }
+        });
     }
 
     fn copy_selected_text(self: &Rc<Self>) {

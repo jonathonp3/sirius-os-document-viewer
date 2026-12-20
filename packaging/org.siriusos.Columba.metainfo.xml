@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
   <releases>
+    <release version="0.20.0" date="2026-12-20">
+      <description><p>Add offline OCR for the current page with bundled OCR models. Recognized text is added as an invisible searchable and selectable PDF text layer.</p></description>
+    </release>
     <release version="0.19.0" date="2026-12-20">
       <description><p>Extend Fill Form Fields to checkboxes, radio buttons, and choice fields in addition to text fields.</p></description>
     </release>

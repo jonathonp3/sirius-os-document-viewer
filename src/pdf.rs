@@ -187,6 +187,12 @@ fn page_size(document: &PdfDocument, page: usize) -> Option<(f64, f64)> {
     (width > 0.0 && height > 0.0).then_some((width, height))
 }
 
+pub fn page_dimensions(path: &Path, page: usize) -> Option<(f64, f64)> {
+    let data = std::fs::read(path).ok()?;
+    let document = PdfDocument::from_bytes(&data).ok()?;
+    page_size(&document, page)
+}
+
 pub fn render_page(path: &Path, page: usize, directory: &Path) -> Result<PathBuf, String> {
     let prefix = directory.join(format!("page-{page}"));
     let image = prefix.with_extension("png");
@@ -1278,6 +1284,90 @@ pub fn merge_pdf(path: &Path, source_path: &Path) -> Result<usize, String> {
     Ok(source_page_count)
 }
 
+pub struct OcrTextLine {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub font_size: f64,
+}
+
+pub fn add_ocr_text_layer(
+    path: &Path,
+    page_index: usize,
+    page_width: f64,
+    page_height: f64,
+    lines: &[OcrTextLine],
+) -> Result<(), String> {
+    let lines: Vec<&OcrTextLine> = lines
+        .iter()
+        .filter(|line| !line.text.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return Err("No text was recognized".to_string());
+    }
+    let mut incremental = IncrementalDocument::load(path)
+        .map_err(|error| format!("Could not open PDF for OCR: {error}"))?;
+    if incremental.get_prev_documents().is_encrypted() {
+        return Err("OCR text layers are not supported for encrypted PDFs".to_string());
+    }
+    let page_id = incremental
+        .get_prev_documents()
+        .get_pages()
+        .get(&((page_index + 1) as u32))
+        .copied()
+        .ok_or_else(|| format!("Page {} does not exist", page_index + 1))?;
+
+    let mut appearance = String::from("q\nBT\n3 Tr\n");
+    for line in &lines {
+        appearance.push_str(&format!(
+            "/F1 {} Tf\n1 0 0 1 {} {} Tm\n({}) Tj\n",
+            line.font_size,
+            line.x,
+            line.y,
+            escape_pdf_text(line.text.trim())
+        ));
+    }
+    appearance.push_str("ET\nQ\n");
+    let page_width = page_width.max(1.0);
+    let page_height = page_height.max(1.0);
+    let appearance_id = incremental.new_document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "FormType" => 1,
+            "BBox" => vec![0.into(), 0.into(), page_width.into(), page_height.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type1",
+                        "BaseFont" => "Helvetica",
+                    }
+                }
+            },
+        },
+        appearance.into_bytes(),
+    ));
+    let contents = lines
+        .iter()
+        .map(|line| line.text.trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let annotation = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "FreeText",
+        "Rect" => vec![0.into(), 0.into(), page_width.into(), page_height.into()],
+        "Contents" => Object::string_literal(contents),
+        "F" => 4,
+        "P" => page_id,
+        "T" => Object::string_literal("Columba OCR"),
+        "AP" => dictionary! { "N" => appearance_id },
+    };
+    let annotation_id = incremental.new_document.add_object(annotation);
+    save_incremental_annotation(path, page_id, incremental, annotation_id)
+}
+
 pub fn extract_outline(path: &Path) -> Vec<OutlineEntry> {
     let Ok(document) = LopdfDocument::load(path) else {
         return Vec::new();
@@ -1867,6 +1957,31 @@ mod tests {
         let fields = read_form_fields(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(fields[0].value, "Ada Lovelace");
+    }
+
+    #[test]
+    fn adds_searchable_ocr_text_layer() {
+        let path = std::env::temp_dir().join(format!(
+            "columba-pdf-ocr-layer-test-{}.pdf",
+            std::process::id()
+        ));
+        write_test_pdf(&path, 1);
+        add_ocr_text_layer(
+            &path,
+            0,
+            612.0,
+            792.0,
+            &[OcrTextLine {
+                text: "HELLO OCR".to_string(),
+                x: 50.0,
+                y: 100.0,
+                font_size: 12.0,
+            }],
+        )
+        .unwrap();
+        let layout = extract_text_layout(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(layout.pages[0].iter().any(|word| word.text == "HELLO"));
     }
 
     #[test]

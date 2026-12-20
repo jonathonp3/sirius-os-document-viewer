@@ -118,6 +118,12 @@ the current document, and the document can be split after the current page into
 two PDFs in a chosen directory. AcroForm text, checkbox, radio, and choice
 fields can be edited in a dialog and saved with regenerated field appearances.
 
+## OCR
+
+The current page can be OCRed offline with bundled Rust OCR models. Recognized
+text is written as an invisible text layer so the page becomes searchable and
+selectable while retaining its scanned appearance.
+
 ## Packaging
 
 CI builds and publishes `Columba-<version>.AppImage` with checksum and zsync
