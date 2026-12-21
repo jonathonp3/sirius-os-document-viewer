@@ -103,7 +103,11 @@ splitting leave the source PDF unchanged.
 
 ## Install
 
-Download the latest release assets and open the AppImage with Gearlever:
+Gearlever is the supported way to install and update Columba. See
+[docs/gearlever-releases.md](docs/gearlever-releases.md) for the release
+contract and update procedure.
+
+The release contains:
 
 ```text
 Columba-<version>.AppImage
