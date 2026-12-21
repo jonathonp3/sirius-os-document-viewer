@@ -17,7 +17,7 @@ Before editing, run `pwd` and `head -5 README.md`. The README must say
 "Sirius OS Columba". If it says anything else, stop and report "wrong workspace"
 without creating or changing files.
 
-Read first: README.md, AGENTS.md, docs/SPEC.md, docs/DEVELOPMENT.md.
+Read first: README.md, docs/SPEC.md, docs/DEVELOPMENT.md.
 
 Task: build a compiling native GTK4/libadwaita PDF viewer called Columba.
 
@@ -54,7 +54,7 @@ if you could not launch it with a display.
 ## Short prompt for an 8k slot
 
 ```text
-Read README.md, AGENTS.md, docs/SPEC.md, docs/DEVELOPMENT.md. Confirm README
+Read README.md, docs/SPEC.md, docs/DEVELOPMENT.md. Confirm README
 says "Sirius OS Columba"; otherwise stop.
 
 Build Milestone 1: Rust 2024 GTK4/libadwaita app `columba`, ID
