@@ -9,6 +9,8 @@ Office/OpenDocument support; annotations, forms, OCR, page organization, search,
 recent documents, sidebar, settings, printing, and Gearlever-ready AppImage
 releases.
 
+**Download:** [Columba 0.22.0 AppImage](https://github.com/jonathonp3/sirius-os-document-viewer/releases/download/latest/Columba-0.22.0.AppImage) · [Latest release](https://github.com/jonathonp3/sirius-os-document-viewer/releases/tag/latest)
+
 ## Highlights
 
 - Native GTK4 + libadwaita application
