@@ -124,6 +124,19 @@ The AppImage is built in GitHub Actions inside a Fedora 45 container using
 Fedora's GTK4 and libadwaita development packages. It bundles the OCR model
 files and uses the host Fedora libraries at runtime.
 
+## COPR RPM
+
+Columba is also available as the `sirius-os-document-viewer` RPM from the
+Sirius COPR project:
+
+```bash
+sudo dnf copr enable jonathonp3/sirius-os
+sudo dnf install sirius-os-document-viewer
+```
+
+The RPM installs the application and the bundled OCR models under
+`/usr/share/columba/models`.
+
 ## Help
 
 - Open **Menu → Help** inside Columba for the full in-app guide.
