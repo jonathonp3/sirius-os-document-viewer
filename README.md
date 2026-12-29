@@ -9,7 +9,7 @@ Office/OpenDocument support; annotations, forms, OCR, page organization, search,
 recent documents, sidebar, settings, printing, and Gearlever-ready AppImage
 releases.
 
-**Download:** [Columba 0.22.0 AppImage](https://github.com/jonathonp3/sirius-os-document-viewer/releases/download/latest/Columba-0.22.0.AppImage) · [Latest release](https://github.com/jonathonp3/sirius-os-document-viewer/releases/tag/latest)
+**Download:** [Columba 0.22.1 AppImage](https://github.com/jonathonp3/sirius-os-document-viewer/releases/download/latest/Columba-0.22.1.AppImage) · [Latest release](https://github.com/jonathonp3/sirius-os-document-viewer/releases/tag/latest)
 
 ## Highlights
 
@@ -119,6 +119,10 @@ Columba-<version>.AppImage.zsync
 
 CI builds and publishes these assets to the `latest` release. Gearlever uses the
 zsync file for updates.
+
+The AppImage is built in GitHub Actions inside a Fedora 45 container using
+Fedora's GTK4 and libadwaita development packages. It bundles the OCR model
+files and uses the host Fedora libraries at runtime.
 
 ## Help
 
