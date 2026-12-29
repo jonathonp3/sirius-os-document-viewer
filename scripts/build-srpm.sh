@@ -14,6 +14,16 @@ echo "==> version: $VERSION"
 
 rpmdev-setuptree 2>/dev/null || mkdir -p ~/rpmbuild/{SOURCES,SPECS,RPMS,SRPMS,BUILD,BUILDROOT}
 
+MODELS="$REPO_ROOT/packaging/models"
+if [ ! -f "$MODELS/text-detection.onnx" ] || [ ! -f "$MODELS/text-recognition.onnx" ]; then
+  echo "==> downloading OCR models"
+  bash "$REPO_ROOT/packaging/download-ocr-models.sh"
+fi
+if [ ! -f "$MODELS/text-detection.onnx" ] || [ ! -f "$MODELS/text-recognition.onnx" ]; then
+  echo "error: OCR models are missing after download" >&2
+  exit 1
+fi
+
 SOURCE_TAR="$HOME/rpmbuild/SOURCES/sirius-os-document-viewer-${VERSION}.tar.gz"
 SOURCE_DIR="$(mktemp -d)"
 VENDOR_DIR="$(mktemp -d)"
