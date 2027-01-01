@@ -21,6 +21,9 @@
   </categories>
   <url type="homepage">https://github.com/jonathonp3/sirius-os-document-viewer</url>
   <releases>
+    <release version="0.22.3" date="2027-01-02">
+      <description><p>Add live agent support through per-window control sockets and an MCP stdio server. Agents can list, read, search, open, navigate, and inspect the selection of open documents, including converted EPUB/Office files, while multiple viewer windows are handled through the active-window registry.</p></description>
+    </release>
     <release version="0.22.2" date="2026-12-30">
       <description><p>Apply bundled Sweet and Space-dark libadwaita color overlays automatically and update them when GNOME’s theme or light/dark scheme changes.</p></description>
     </release>

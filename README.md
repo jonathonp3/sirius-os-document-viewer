@@ -9,7 +9,7 @@ Office/OpenDocument support; annotations, forms, OCR, page organization, search,
 recent documents, sidebar, settings, printing, and Gearlever-ready AppImage
 releases.
 
-**Download:** [Columba 0.22.2 AppImage](https://github.com/jonathonp3/sirius-os-document-viewer/releases/download/latest/Columba-0.22.2.AppImage) · [Latest release](https://github.com/jonathonp3/sirius-os-document-viewer/releases/tag/latest)
+**Download:** [Columba 0.22.3 AppImage](https://github.com/jonathonp3/sirius-os-document-viewer/releases/download/latest/Columba-0.22.3.AppImage) · [Latest release](https://github.com/jonathonp3/sirius-os-document-viewer/releases/tag/latest)
 
 ## Highlights
 
@@ -19,6 +19,8 @@ releases.
   drag-and-drop from Vela
 - Continuous page view with lazy rendering, tabs, zoom, and page navigation
 - Text search, mouse text selection, selected-text copy, and per-page text copy
+- Live agent support through an MCP stdio server and local control socket;
+  agents can list, read, search, and navigate open documents
 - Highlights, underline, strikeout, freehand ink, sticky notes, text boxes,
   signatures, and stamps
 - Fillable form support for text, checkbox, radio, and choice fields
@@ -157,6 +159,27 @@ The RPM installs the application and the bundled OCR models under
 
 - Open **Menu → Help** inside Columba for the full in-app guide.
 - [User guide with feature walkthroughs and examples](docs/USER_GUIDE.md)
+
+## Agent support
+
+Columba can expose its live viewer state to agents over a per-window local Unix
+socket and through a stdio MCP server:
+
+```bash
+columba --mcp
+```
+
+The MCP process lists tools even when Columba is closed; tool calls need at
+least one running Columba window. Agents can list, read, search, focus, open,
+and navigate the documents that are actually open in the viewer. Opening and
+navigation use Columba's normal paths, including the cached PDF conversion for
+EPUB, Office, and RTF files. This first release is read-oriented and does not
+add annotation or page-editing mutations.
+
+When multiple windows are open, the bridge follows the active window's instance
+socket; `SIRIUS_AGENT_SOCKET` selects one specific instance. See
+[docs/AGENT.md](docs/AGENT.md) for the tool list, page semantics, multi-window
+socket resolution, and direct control protocol.
 
 ## Build and test
 

@@ -1,3 +1,4 @@
+mod agent;
 mod documents;
 mod ocr;
 mod pdf;
@@ -279,13 +280,16 @@ enum FormControl {
 }
 
 struct Document {
+    id: u64,
     path: PathBuf,
+    source_path: PathBuf,
     key: String,
     title: String,
     page_count: usize,
     aspect: f64,
     pages: Vec<PageView>,
     page_texts: Vec<String>,
+    page_sizes: Vec<(f64, f64)>,
     temp_dir: PathBuf,
     target_width: Cell<u32>,
     current_page: Cell<usize>,
@@ -331,6 +335,7 @@ struct Viewer {
     tab_bar: gtk::Box,
     documents: RefCell<Vec<Document>>,
     active_tab: Cell<usize>,
+    next_document_id: Cell<u64>,
     settings: RefCell<Settings>,
     generation: Cell<u64>,
     printing: Cell<bool>,
@@ -492,6 +497,9 @@ fn install_system_theme_matching() {
 }
 
 fn main() -> glib::ExitCode {
+    if std::env::args().skip(1).any(|argument| argument == "--mcp") {
+        return agent::run_mcp();
+    }
     if std::env::args().any(|argument| argument == "--version") {
         println!("columba {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
@@ -501,6 +509,7 @@ fn main() -> glib::ExitCode {
         .application_id("org.siriusos.Columba")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    application.connect_shutdown(|_| agent::shutdown());
     application.connect_activate(build_ui);
     application.run_with_args(&["columba"])
 }
@@ -794,12 +803,21 @@ fn build_ui(application: &adw::Application) {
         tab_bar,
         documents: RefCell::new(Vec::new()),
         active_tab: Cell::new(0),
+        next_document_id: Cell::new(0),
         settings: RefCell::new(Settings::load()),
         generation: Cell::new(0),
         printing: Cell::new(false),
         ocr_running: Cell::new(false),
     });
     CURRENT_VIEWER.with(|slot| *slot.borrow_mut() = Some(viewer.clone()));
+    if let Err(error) = agent::start() {
+        eprintln!("columba: agent socket unavailable: {error}");
+    }
+    window.connect_is_active_notify(|window| {
+        if window.is_active() {
+            agent::mark_active();
+        }
+    });
 
     let weak = Rc::downgrade(&viewer);
     open_button.connect_clicked(move |_| {
@@ -1325,34 +1343,40 @@ impl Viewer {
     }
 
     fn open_document(self: &Rc<Self>, path: PathBuf) {
+        if let Err(error) = self.open_document_result(path) {
+            self.status.set_text(&error);
+        }
+    }
+
+    fn open_document_result(self: &Rc<Self>, path: PathBuf) -> Result<(), String> {
         if documents::is_pdf(&path) {
-            self.open_pdf(path);
-            return;
+            return self.open_pdf_from(path, None);
         }
         if !documents::is_supported(&path) {
-            self.status.set_text(&format!(
+            return Err(format!(
                 "Unsupported document type: {}",
                 self.title_for(&path)
             ));
-            return;
         }
         self.status
             .set_text(&format!("Converting {}…", self.title_for(&path)));
         let cache = glib::user_cache_dir().join("columba-converted");
         match documents::convert_to_pdf(&path, &cache) {
             Ok(pdf) => {
-                self.open_pdf(pdf);
+                self.open_pdf_from(pdf, Some(path.clone()))?;
                 self.record_recent(&path);
                 self.status.set_text("Opened converted document");
+                Ok(())
             }
-            Err(error) => {
-                self.status
-                    .set_text(&format!("Could not open document: {error}"));
-            }
+            Err(error) => Err(format!("Could not open document: {error}")),
         }
     }
 
-    fn open_pdf(self: &Rc<Self>, path: PathBuf) {
+    fn open_pdf_from(
+        self: &Rc<Self>,
+        path: PathBuf,
+        source_path: Option<PathBuf>,
+    ) -> Result<(), String> {
         self.save_position();
         if let Some(index) = self
             .documents
@@ -1363,15 +1387,11 @@ impl Viewer {
             self.active_tab.set(index);
             self.show_active_document();
             self.rebuild_tabs();
-            return;
+            return Ok(());
         }
         let info = match pdf::inspect(&path) {
             Ok(info) => info,
-            Err(error) => {
-                self.status
-                    .set_text(&format!("Could not open PDF: {error}"));
-                return;
-            }
+            Err(error) => return Err(format!("Could not open PDF: {error}")),
         };
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1380,13 +1400,12 @@ impl Viewer {
         let temp_dir =
             glib::user_cache_dir().join(format!("columba-{}-{timestamp}", std::process::id()));
         if let Err(error) = std::fs::create_dir_all(&temp_dir) {
-            self.status
-                .set_text(&format!("Could not create render cache: {error}"));
-            return;
+            return Err(format!("Could not create render cache: {error}"));
         }
         let outline = pdf::extract_outline(&path);
         let text_layout = pdf::extract_text_layout(&path);
         let page_texts = text_layout.page_texts();
+        let page_sizes = text_layout.page_sizes.clone();
         let notes = pdf::extract_notes(&path);
         let target_width = self.page_target_width();
         let page_height = ((target_width as f64) * info.aspect).round().max(120.0) as i32;
@@ -1583,14 +1602,19 @@ impl Viewer {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         let title = self.title_for(&path);
+        let id = self.next_document_id.get() + 1;
+        self.next_document_id.set(id);
         self.documents.borrow_mut().push(Document {
+            id,
             path: path.clone(),
+            source_path: source_path.unwrap_or_else(|| path.clone()),
             key,
             title,
             page_count: info.pages,
             aspect: info.aspect,
             pages,
             page_texts,
+            page_sizes,
             temp_dir,
             target_width: Cell::new(target_width),
             current_page: Cell::new(start_page),
@@ -1604,6 +1628,7 @@ impl Viewer {
         self.active_tab.set(index);
         self.record_recent(&path);
         self.show_active_document();
+        Ok(())
     }
 
     fn show_active_document(self: &Rc<Self>) {
@@ -2295,6 +2320,13 @@ impl Viewer {
     }
 
     fn reload_document(self: &Rc<Self>, path: PathBuf, page_index: usize) {
+        let source_path = {
+            let documents = self.documents.borrow();
+            documents
+                .iter()
+                .find(|document| document.path == path)
+                .map(|document| document.source_path.clone())
+        };
         let index = self
             .documents
             .borrow()
@@ -2303,7 +2335,10 @@ impl Viewer {
         if let Some(index) = index {
             self.close_tab(index);
         }
-        self.open_pdf(path);
+        if let Err(error) = self.open_pdf_from(path, source_path) {
+            self.status.set_text(&error);
+            return;
+        }
         self.goto_page(page_index);
     }
 

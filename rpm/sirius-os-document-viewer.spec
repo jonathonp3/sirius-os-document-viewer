@@ -89,6 +89,13 @@ appstreamcli refresh-cache --force 2>/dev/null || :
 %doc README.md docs
 
 %changelog
+* Fri Jan 02 2027 Jonathon P <jonathon@sirius-os> - 0.22.3-1
+- Add live agent support with per-window control sockets and an MCP stdio
+  server for listing, reading, searching, opening, navigating, and inspecting
+  open documents.
+- Resolve the active window across multiple Columba instances and preserve
+  source paths for converted documents.
+
 * Tue Dec 29 2026 Jonathon P <jonathon@sirius-os> - 0.22.1-1
 - Add the initial COPR RPM build for Columba.
 - Build with vendored Cargo dependencies for offline builds.
